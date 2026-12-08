@@ -23,11 +23,13 @@ are the engine's job.
 ## Use
 
 1. Run `realbird init` in your app (see `realbird-cli`). It writes `realbird.yaml`.
-2. Ship that file with the app, in `pubspec.yaml`:
+2. Add the package and ship that file with the app, in `pubspec.yaml`. The package is not on
+   pub.dev yet, so depend on a checkout of this repository:
 
    ```yaml
    dependencies:
-     realbird: ^0.0.1
+     realbird:
+       path: ../realbird-flutter-sdk
 
    flutter:
      assets:
@@ -59,10 +61,34 @@ if (result.status == UpdateStatus.downloaded) {
 }
 ```
 
-`report_events: false` stops the reports of failed installs and rollbacks.
+`update()` never throws for network or verification problems. Its `status` is one of:
 
-On desktop, web and simulators the package does nothing (`Realbird.instance.isSupported`
-is false).
+| `UpdateStatus` | Meaning |
+|---|---|
+| `upToDate` | No newer patch for this release. |
+| `downloaded` | A patch was downloaded and verified; it takes effect at the next start. |
+| `unreachable` | The server could not be reached. Nothing changed; trying again is safe. |
+| `rejected` | A patch was offered but refused: invalid signature, wrong size or wrong hash. |
+
+## Configuration
+
+`realbird.yaml`, written by `realbird init`:
+
+| Key | Default | Role |
+|---|---|---|
+| `app_id` | required | The app on your server |
+| `base_url` | required | Address of your `realbird-server` |
+| `public_key` | required | Ed25519 public key patches must be signed with |
+| `auto_update` | `true` | `false`: the app decides when to check |
+| `report_events` | `true` | `false`: failed installs and rollbacks are not reported |
+
+## Platforms
+
+Android (arm64, arm, x64) and iOS devices (arm64). On desktop, web and the iOS simulator the
+package does nothing (`Realbird.instance.isSupported` is false). It is plain Dart: no native
+setup is needed. Requires Flutter 3.50 or later.
+
+Patches and state live in the app's private storage (Application Support), under `realbird/`.
 
 ## Develop
 
