@@ -1,0 +1,9 @@
+analyzer:
+  exclude:
+    - build/**
+include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+    # One-line guard clauses read better without braces.
+    curly_braces_in_flow_control_structures: false

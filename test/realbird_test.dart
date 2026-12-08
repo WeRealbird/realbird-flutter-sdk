@@ -1,0 +1,305 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:realbird/realbird.dart';
+
+const appId = '0190a1b2-0000-7000-8000-000000000001';
+const release = '1.4.0+12';
+const target = RealbirdTarget('android', 'arm64');
+const base = 'https://patches.example.com';
+
+/// A stand-in for the Realbird server, driven by each test.
+class FakeServer {
+  Map<String, dynamic> checkAnswer = {'patch_available': false, 'rolled_back_patch_numbers': <int>[]};
+  int checkStatus = 200;
+  List<int> download = const [];
+  bool offline = false;
+
+  final checks = <Map<String, dynamic>>[];
+  final events = <Map<String, dynamic>>[];
+  final requests = <http.Request>[];
+  int downloads = 0;
+
+  http.Client get client => MockClient((request) async {
+    if (offline) throw const SocketException('offline');
+    requests.add(request);
+    switch (request.url.path) {
+      case '/api/v1/patches/check':
+        checks.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response(jsonEncode(checkAnswer), checkStatus);
+      case '/api/v1/patches/events':
+        events.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response('{"ok":true}', 202);
+      case '/download':
+        downloads++;
+        return http.Response.bytes(download, 200);
+    }
+    return http.Response('not found', 404);
+  });
+}
+
+void main() {
+  late SimpleKeyPair keyPair;
+  late String publicKey;
+  late Directory dir;
+  late FakeServer server;
+
+  Future<String> sign({
+    int number = 1,
+    required String artifactSha256,
+    String forRelease = release,
+    String platform = 'android',
+    SimpleKeyPair? withKey,
+  }) async {
+    final message = ['realbird-patch-v1', appId, forRelease, platform, 'arm64', '$number', artifactSha256].join('\n');
+    final signature = await Ed25519().sign(utf8.encode(message), keyPair: withKey ?? keyPair);
+    return base64.encode(signature.bytes);
+  }
+
+  /// Makes the server offer patch [number] whose download is [bytes].
+  Future<void> offer(int number, List<int> bytes, {String? signature, String? downloadSha256, int? size}) async {
+    final artifactSha256 = sha256.convert(utf8.encode('patched code $number')).toString();
+    server.download = bytes;
+    server.checkAnswer = {
+      'patch_available': true,
+      'patch': {
+        'number': number,
+        'download_url': '$base/download',
+        'download_size': size ?? bytes.length,
+        'download_sha256': downloadSha256 ?? sha256.convert(bytes).toString(),
+        'artifact_sha256': artifactSha256,
+        'signature': signature ?? await sign(number: number, artifactSha256: artifactSha256),
+      },
+      'rolled_back_patch_numbers': <int>[],
+    };
+  }
+
+  RealbirdUpdater updater({String releaseVersion = release, bool reportEvents = true}) => RealbirdUpdater(
+    config: RealbirdConfig(appId: appId, baseUrl: base, publicKey: publicKey, reportEvents: reportEvents),
+    target: target,
+    releaseVersion: releaseVersion,
+    directory: dir,
+    httpClient: server.client,
+  );
+
+  setUp(() async {
+    keyPair = await Ed25519().newKeyPair();
+    final public = await keyPair.extractPublicKey();
+    // DER SubjectPublicKeyInfo: fixed 12-byte Ed25519 header, then the key.
+    publicKey = base64.encode(
+      Uint8List.fromList([0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00, ...public.bytes]),
+    );
+    dir = await Directory.systemTemp.createTemp('realbird_sdk_test');
+    server = FakeServer();
+  });
+
+  tearDown(() => dir.delete(recursive: true));
+
+  test('reads realbird.yaml', () {
+    final config = RealbirdConfig.fromYaml(
+      'app_id: $appId\nbase_url: $base/\npublic_key: abc\nauto_update: false\n',
+    );
+    expect(config.appId, appId);
+    expect(config.baseUrl, base);
+    expect(config.autoUpdate, isFalse);
+    expect(config.reportEvents, isTrue);
+    expect(() => RealbirdConfig.fromYaml('app_id: $appId\n'), throwsFormatException);
+  });
+
+  test('nothing new: up to date, nothing stored', () async {
+    final u = updater();
+    final result = await u.update();
+    expect(result.status, UpdateStatus.upToDate);
+    expect(await u.currentPatch(), isNull);
+    expect(server.checks.single, {
+      'app_id': appId,
+      'release_version': release,
+      'platform': 'android',
+      'arch': 'arm64',
+      'channel': 'stable',
+    });
+  });
+
+  test('a valid patch is downloaded, verified and stored', () async {
+    await offer(1, utf8.encode('the diff'));
+    final u = updater();
+
+    expect(await u.checkForUpdate(), 1);
+    expect(server.downloads, 0);
+
+    final result = await u.update();
+    expect(result.status, UpdateStatus.downloaded);
+    expect(result.patchNumber, 1);
+
+    final stored = (await u.currentPatch())!;
+    expect(stored.number, 1);
+    expect(await File(stored.path).readAsString(), 'the diff');
+    expect(server.events, isEmpty);
+
+    // A new updater (next app start) finds the patch again and announces it.
+    final next = updater();
+    expect((await next.currentPatch())!.number, 1);
+    server.checkAnswer = {'patch_available': false, 'rolled_back_patch_numbers': <int>[]};
+    await next.update();
+    expect(server.checks.last['patch_number'], 1);
+  });
+
+  test('a corrupted download is refused and reported', () async {
+    await offer(1, utf8.encode('the diff'), downloadSha256: 'a' * 64);
+    final u = updater();
+    final result = await u.update();
+    expect(result.status, UpdateStatus.rejected);
+    expect(await u.currentPatch(), isNull);
+    expect(Directory('${dir.path}/patches').listSync(), isEmpty);
+    await pumpEventQueue();
+    expect(server.events.single['type'], 'install_failed');
+    expect(server.events.single['patch_number'], 1);
+  });
+
+  test('a download of the wrong size is refused', () async {
+    await offer(1, utf8.encode('the diff, and more than announced'), size: 4);
+    final result = await updater().update();
+    expect(result.status, UpdateStatus.rejected);
+    expect(Directory('${dir.path}/patches').listSync(), isEmpty);
+  });
+
+  test('a patch signed by another key is refused before any download', () async {
+    final stranger = await Ed25519().newKeyPair();
+    final artifactSha256 = sha256.convert(utf8.encode('patched code 1')).toString();
+    await offer(1, utf8.encode('evil'), signature: await sign(artifactSha256: artifactSha256, withKey: stranger));
+    final result = await updater().update();
+    expect(result.status, UpdateStatus.rejected);
+    expect(server.downloads, 0);
+  });
+
+  test('a signature for another release, platform or patch number is refused', () async {
+    final artifactSha256 = sha256.convert(utf8.encode('patched code 1')).toString();
+    for (final signature in [
+      await sign(artifactSha256: artifactSha256, forRelease: '1.3.0+11'),
+      await sign(artifactSha256: artifactSha256, platform: 'ios'),
+      await sign(artifactSha256: artifactSha256, number: 2),
+      'not base64!',
+    ]) {
+      await offer(1, utf8.encode('the diff'), signature: signature);
+      expect((await updater().update()).status, UpdateStatus.rejected);
+    }
+    expect(server.downloads, 0);
+  });
+
+  test('a rolled back patch is dropped and reported', () async {
+    await offer(2, utf8.encode('diff two'));
+    final u = updater();
+    await u.update();
+    final path = (await u.currentPatch())!.path;
+
+    server.checkAnswer = {
+      'patch_available': false,
+      'rolled_back_patch_numbers': [2],
+    };
+    final result = await u.update();
+    expect(result.status, UpdateStatus.upToDate);
+    expect(await u.currentPatch(), isNull);
+    expect(File(path).existsSync(), isFalse);
+    await pumpEventQueue();
+    expect(server.events.single['type'], 'rolled_back');
+    expect(server.events.single['patch_number'], 2);
+  });
+
+  test('after a rollback, the older patch still active is installed', () async {
+    await offer(2, utf8.encode('diff two'));
+    final u = updater();
+    await u.update();
+
+    await offer(1, utf8.encode('diff one'));
+    server.checkAnswer['rolled_back_patch_numbers'] = [2];
+    final result = await u.update();
+    expect(result.status, UpdateStatus.downloaded);
+    expect((await u.currentPatch())!.number, 1);
+  });
+
+  test('never goes back to an older patch on its own', () async {
+    await offer(2, utf8.encode('diff two'));
+    final u = updater();
+    await u.update();
+
+    await offer(1, utf8.encode('diff one'));
+    final result = await u.update();
+    expect(result.status, UpdateStatus.upToDate);
+    expect((await u.currentPatch())!.number, 2);
+    expect(server.downloads, 1);
+  });
+
+  test('a new release from the store wipes the patches of the previous one', () async {
+    await offer(1, utf8.encode('the diff'));
+    final old = updater();
+    await old.update();
+    final path = (await old.currentPatch())!.path;
+
+    final fresh = updater(releaseVersion: '1.5.0+13');
+    expect(await fresh.currentPatch(), isNull);
+    expect(File(path).existsSync(), isFalse);
+  });
+
+  test('an unreachable or foreign server changes nothing', () async {
+    await offer(1, utf8.encode('the diff'));
+    final u = updater();
+    await u.update();
+
+    server.offline = true;
+    expect((await u.update()).status, UpdateStatus.unreachable);
+    expect(await u.checkForUpdate(), isNull);
+
+    server.offline = false;
+    server.checkStatus = 500;
+    expect((await u.update()).status, UpdateStatus.unreachable);
+
+    // A captive portal answering 200 with a login page.
+    server.checkStatus = 200;
+    server.checkAnswer = {'login': 'please'};
+    expect((await u.update()).status, UpdateStatus.unreachable);
+
+    expect((await u.currentPatch())!.number, 1);
+  });
+
+  test('a corrupted state file is treated as a fresh start', () async {
+    await File('${dir.path}/state.json').writeAsString('{not json');
+    final u = updater();
+    expect(await u.currentPatch(), isNull);
+    expect((await u.update()).status, UpdateStatus.upToDate);
+  });
+
+  test('no event is sent when reporting is off', () async {
+    await offer(1, utf8.encode('the diff'), downloadSha256: 'a' * 64);
+    expect((await updater(reportEvents: false).update()).status, UpdateStatus.rejected);
+    await pumpEventQueue();
+    expect(server.events, isEmpty);
+  });
+
+  test('nothing sent to the server identifies the device or the user', () async {
+    await offer(1, utf8.encode('the diff'), downloadSha256: 'a' * 64);
+    await updater().update();
+    await pumpEventQueue();
+
+    const allowed = {'app_id', 'release_version', 'platform', 'arch', 'channel', 'patch_number', 'type'};
+    for (final body in [...server.checks, ...server.events]) {
+      expect(body.keys.toSet().difference(allowed), isEmpty);
+    }
+    for (final request in server.requests) {
+      expect(request.headers.keys.map((k) => k.toLowerCase()).toSet().difference({'content-type', 'accept'}), isEmpty);
+    }
+  });
+
+  test('concurrent updates share one run', () async {
+    await offer(1, utf8.encode('the diff'));
+    final u = updater();
+    final results = await Future.wait([u.update(), u.update()]);
+    expect(results.map((r) => r.status), everyElement(UpdateStatus.downloaded));
+    expect(server.downloads, 1);
+  });
+}
