@@ -80,11 +80,13 @@ void main() {
     };
   }
 
-  RealbirdUpdater updater({String releaseVersion = release, bool reportEvents = true}) => RealbirdUpdater(
+  RealbirdUpdater updater({String releaseVersion = release, bool reportEvents = true, PatchInstaller? installer}) =>
+      RealbirdUpdater(
     config: RealbirdConfig(appId: appId, baseUrl: base, publicKey: publicKey, reportEvents: reportEvents),
     target: target,
     releaseVersion: releaseVersion,
     directory: dir,
+    installer: installer,
     httpClient: server.client,
   );
 
@@ -301,5 +303,77 @@ void main() {
     final results = await Future.wait([u.update(), u.update()]);
     expect(results.map((r) => r.status), everyElement(UpdateStatus.downloaded));
     expect(server.downloads, 1);
+  });
+
+  group('Android installer', () {
+    List<int> pack(String code) => [...'RBP1'.codeUnits, 0, ...zlib.encode(utf8.encode(code))];
+    File library() => File('${dir.path}/boot/libapp.so');
+
+    test('unpacks the patch where the loader reads it', () async {
+      await offer(1, pack('patched code 1'));
+      final result = await updater(installer: AndroidPatchInstaller(dir)).update();
+
+      expect(result.status, UpdateStatus.downloaded);
+      expect(library().readAsStringSync(), 'patched code 1');
+    });
+
+    test('refuses code that is not the one the developer signed', () async {
+      await offer(1, pack('something else'));
+      final sdk = updater(installer: AndroidPatchInstaller(dir));
+
+      expect((await sdk.update()).status, UpdateStatus.rejected);
+      expect(library().existsSync(), isFalse);
+      expect(await sdk.currentPatch(), isNull);
+      await pumpEventQueue();
+      expect(server.events.single['type'], 'install_failed');
+    });
+
+    test('refuses a file that is not a Realbird patch', () async {
+      await offer(1, utf8.encode('patched code 1'));
+      expect((await updater(installer: AndroidPatchInstaller(dir)).update()).status, UpdateStatus.rejected);
+      expect(library().existsSync(), isFalse);
+    });
+
+    test('a patch that crashed at startup is reported and never installed again', () async {
+      await offer(1, pack('patched code 1'));
+      final installer = AndroidPatchInstaller(dir);
+      await updater(installer: installer).update();
+
+      // What the Android loader does after two starts that never reached Dart.
+      library().deleteSync();
+      File('${dir.path}/boot/failed').createSync();
+
+      final sdk = updater(installer: installer);
+      await sdk.confirmStart();
+      expect(await sdk.currentPatch(), isNull);
+      await pumpEventQueue();
+      expect(server.events.single, containsPair('type', 'rolled_back'));
+
+      expect((await sdk.update()).status, UpdateStatus.upToDate);
+      expect(library().existsSync(), isFalse);
+    });
+
+    test('a patch dropped with a reinstall of the app is downloaded again', () async {
+      await offer(1, pack('patched code 1'));
+      final installer = AndroidPatchInstaller(dir);
+      await updater(installer: installer).update();
+      library().deleteSync();
+
+      expect((await updater(installer: installer).update()).status, UpdateStatus.downloaded);
+      expect(library().existsSync(), isTrue);
+    });
+
+    test('a withdrawn patch stops being loaded', () async {
+      await offer(1, pack('patched code 1'));
+      final sdk = updater(installer: AndroidPatchInstaller(dir));
+      await sdk.update();
+
+      server.checkAnswer = {
+        'patch_available': false,
+        'rolled_back_patch_numbers': [1],
+      };
+      await sdk.update();
+      expect(library().existsSync(), isFalse);
+    });
   });
 }

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import 'config.dart';
+import 'installer.dart';
 import 'signature.dart';
 
 /// What [RealbirdUpdater.update] ended with.
@@ -78,6 +79,7 @@ class RealbirdUpdater {
     required this.target,
     required this.releaseVersion,
     required this.directory,
+    this.installer,
     http.Client? httpClient,
     this.timeout = const Duration(seconds: 30),
     this.maxPatchBytes = 256 * 1024 * 1024,
@@ -91,6 +93,10 @@ class RealbirdUpdater {
 
   /// Private app storage where patches and state are kept.
   final Directory directory;
+
+  /// Makes a downloaded patch the code of the next start. Without one (iOS, until its
+  /// engine exists) patches are downloaded and verified, and stay without effect.
+  final PatchInstaller? installer;
   final Duration timeout;
   final int maxPatchBytes;
   final http.Client _http;
@@ -117,6 +123,24 @@ class RealbirdUpdater {
     }
   }
 
+  /// Call once at startup, before [update]. If the previous starts crashed with the
+  /// installed patch, it is marked bad for good and the developer is told; otherwise
+  /// the loader learns that this start went fine.
+  Future<void> confirmStart() async {
+    final installer = this.installer;
+    if (installer == null) return;
+    if (await installer.takeBootFailure()) {
+      final state = await _loadState(trustInstaller: true);
+      final failed = state.patch;
+      if (failed != null) {
+        await _delete(File(failed.path));
+        await _saveState(_State(releaseVersion: releaseVersion, patch: null, bad: [...state.bad, failed.number]));
+        _report(failed.number, 'rolled_back');
+      }
+    }
+    await installer.confirmBoot();
+  }
+
   /// Checks for a patch and, if there is one, downloads, verifies and stores it.
   /// Never throws for network or verification problems; see [UpdateStatus].
   /// Concurrent calls share one run.
@@ -137,6 +161,7 @@ class RealbirdUpdater {
     final installed = state.patch;
     if (installed != null && rolledBack.contains(installed.number)) {
       await _delete(File(installed.path));
+      await installer?.uninstall();
       state = _State(releaseVersion: releaseVersion, patch: null, bad: state.bad);
       await _saveState(state);
       _report(installed.number, 'rolled_back');
@@ -205,6 +230,16 @@ class RealbirdUpdater {
             ? 'The download does not have the announced size.'
             : 'The download is corrupted (hash mismatch).',
       );
+    }
+
+    try {
+      await installer?.install(partial, artifactSha256);
+    } on PatchInstallException catch (e) {
+      await _delete(partial);
+      return reject(e.reason);
+    } on FileSystemException catch (e) {
+      await _delete(partial);
+      return reject('The patch cannot be written (${e.message}).');
     }
 
     final finalFile = await partial.rename(p.join(patchesDir.path, '$number.patch'));
@@ -314,7 +349,8 @@ class RealbirdUpdater {
     );
   }
 
-  Future<_State> _loadState() async {
+  /// [trustInstaller]: keep a patch whose installed code was just set aside by the loader.
+  Future<_State> _loadState({bool trustInstaller = false}) async {
     try {
       if (await _stateFile.exists()) {
         final json = jsonDecode(await _stateFile.readAsString());
@@ -323,8 +359,14 @@ class RealbirdUpdater {
           final bad = json['bad'];
           return _State(
             releaseVersion: releaseVersion,
-            // A state pointing at a file that is gone is treated as "no patch".
-            patch: patch != null && await File(patch.path).exists() ? patch : null,
+            // A state pointing at a file that is gone is treated as "no patch". So is a
+            // patch the loader dropped because the app itself was reinstalled.
+            patch:
+                patch != null &&
+                    await File(patch.path).exists() &&
+                    (trustInstaller || installer == null || await installer!.isInstalled())
+                ? patch
+                : null,
             bad: bad is List ? bad.whereType<int>().toList() : const [],
           );
         }
@@ -339,6 +381,7 @@ class RealbirdUpdater {
     // another release must never be reused.
     final patches = Directory(p.join(directory.path, 'patches'));
     if (await patches.exists()) await patches.delete(recursive: true);
+    await installer?.uninstall();
     // Saved at once, so this cleanup happens a single time and can never run under a
     // download in progress.
     final fresh = _State(releaseVersion: releaseVersion, patch: null, bad: const []);
@@ -374,7 +417,7 @@ class _State {
   final String releaseVersion;
   final StoredPatch? patch;
 
-  /// Patches that crashed the app on this device. Written by the engine, never retried.
+  /// Patches that crashed the app on this device. Never retried.
   final List<int> bad;
 }
 

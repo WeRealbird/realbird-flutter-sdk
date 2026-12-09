@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Runs before any activity: picks the Dart code the Flutter engine will load. -->
+        <provider
+            android:name="dev.realbird.realbird.RealbirdInitProvider"
+            android:authorities="${applicationId}.realbird-init"
+            android:exported="false"
+            android:initOrder="1000" />
+    </application>
+</manifest>

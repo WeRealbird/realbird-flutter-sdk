@@ -12,9 +12,11 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'src/config.dart';
+import 'src/installer.dart';
 import 'src/updater.dart';
 
 export 'src/config.dart' show RealbirdConfig, RealbirdTarget;
+export 'src/installer.dart' show AndroidPatchInstaller, PatchInstallException, PatchInstaller;
 export 'src/updater.dart' show RealbirdUpdater, StoredPatch, UpdateResult, UpdateStatus;
 
 /// Entry point of the SDK.
@@ -62,14 +64,17 @@ class Realbird {
 
     final info = await PackageInfo.fromPlatform();
     final support = await getApplicationSupportDirectory();
-    final realbird = Realbird._(
-      RealbirdUpdater(
-        config: config,
-        target: target,
-        releaseVersion: '${info.version}+${info.buildNumber}',
-        directory: Directory(p.join(support.path, 'realbird')),
-      ),
+    final directory = Directory(p.join(support.path, 'realbird'));
+    final updater = RealbirdUpdater(
+      config: config,
+      target: target,
+      releaseVersion: '${info.version}+${info.buildNumber}',
+      directory: directory,
+      // iOS keeps its patches on disk until the interpreter engine exists.
+      installer: target.platform == 'android' ? AndroidPatchInstaller(directory) : null,
     );
+    await updater.confirmStart();
+    final realbird = Realbird._(updater);
     _instance = realbird;
     if (config.autoUpdate) unawaited(realbird.update());
     return realbird;
