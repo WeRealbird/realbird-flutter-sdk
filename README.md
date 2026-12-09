@@ -3,40 +3,54 @@
 Flutter package for Realbird, open source and self-hostable code push for Flutter.
 The package is named `realbird`.
 
-> **Status: pre-alpha.** The package checks for, downloads, verifies and stores patches, on
-> Android and iOS alike. **A stored patch does not run yet**: that needs the Realbird engine,
-> which does not exist so far. Until then the package is only useful to test a server.
+> **Status: pre-alpha.** On Android a patch is downloaded, verified and **runs at the next
+> start**, with the stock Flutter: no modified engine to install. This was checked on an x64
+> emulator only, not yet on an arm64 phone. On iOS the patch is downloaded and verified but
+> **has no effect yet**: Apple requires an interpreter, which is not written. Android and iOS
+> will ship together; this is not an Android-only product. Do not use it in production.
 
 ## What it does
 
 - Asks your `realbird-server` for a patch in the background, at startup.
 - Refuses any patch that is not signed with your key, for this app, release, platform,
   architecture and patch number. The signature is checked before anything is downloaded.
-- Downloads the patch, checks its size and hash, and keeps it in the app's private storage.
+- Downloads the patch, checks its size and hash, unpacks it into the app's private storage and
+  checks that the unpacked code is exactly the one you signed.
+- On Android, runs the patch at the next start. A small loader in the package
+  (`RealbirdInitProvider`) points the Flutter engine at the patched code before it starts.
+- Falls back on its own: if the app opens twice with a patch without reaching Dart, the patch
+  is set aside for good, the app runs the release again and the server is told.
 - Drops a patch you rolled back, and never goes back to an older one on its own.
-- Forgets the patches of a release when the app is updated from the store.
+- Forgets the patch when the app is updated or reinstalled.
 - Sends nothing that identifies the device or the user.
 
-Applying the patch at the next start, and falling back to the release if a patch crashes,
-are the engine's job.
+## Limits today
+
+- Checked on an x64 Android emulator only. An arm64 phone has not been tried yet.
+- iOS: the patch is downloaded and verified, then nothing happens.
+- The signature and the code hash are checked when the patch is installed, not at every start.
+  The file lives in the app's private storage, which only the app can write.
+- A patch carries the whole compiled Dart code (about 1.5 MB for a demo app). Binary diffs are
+  not written yet.
 
 ## Use
 
 1. Run `realbird init` in your app (see `realbird-cli`). It writes `realbird.yaml`.
-2. Add the package and ship that file with the app, in `pubspec.yaml`. The package is not on
-   pub.dev yet, so depend on a checkout of this repository:
+2. Add the package. It is not on pub.dev yet, so point at a checkout of this repository:
+
+   ```bash
+   flutter pub add realbird --path ../realbird-flutter-sdk
+   ```
+
+3. Ship `realbird.yaml` with the app, in `pubspec.yaml`:
 
    ```yaml
-   dependencies:
-     realbird:
-       path: ../realbird-flutter-sdk
-
    flutter:
      assets:
        - realbird.yaml
    ```
 
-3. Start it:
+4. Start it, after `WidgetsFlutterBinding.ensureInitialized()`:
 
    ```dart
    import 'package:flutter/widgets.dart';
@@ -49,7 +63,25 @@ are the engine's job.
    }
    ```
 
-That is all: the check runs in the background and never delays startup.
+That is all: the check runs in the background and never delays startup. No change to the
+Android project is needed.
+
+Then, with `realbird-cli`: `realbird release android`, install the APK it built, change some
+Dart code, `realbird patch android`. Open the app (it downloads the patch), close it and open
+it again: the patch runs. `realbird patch rollback <number>` withdraws it.
+
+### Trying it on the Android emulator with a local server
+
+- The emulator reaches your computer at `10.0.2.2`: set `base_url: http://10.0.2.2:8000` in
+  `realbird.yaml`.
+- A release build has no network permission by default, and Android refuses plain HTTP. In
+  `android/app/src/main/AndroidManifest.xml`, add
+  `<uses-permission android:name="android.permission.INTERNET"/>` and
+  `android:usesCleartextTraffic="true"` on `<application>`. **Never ship
+  `usesCleartextTraffic`**: a real server is on HTTPS.
+- Build for the emulator's architecture: `realbird release android --arch x64`.
+- If the build stops because the NDK version Flutter asks for is not installed, set
+  `ndkVersion` in `android/app/build.gradle.kts` to the one you have.
 
 To drive it yourself, set `auto_update: false` in `realbird.yaml`, then:
 
@@ -66,9 +98,9 @@ if (result.status == UpdateStatus.downloaded) {
 | `UpdateStatus` | Meaning |
 |---|---|
 | `upToDate` | No newer patch for this release. |
-| `downloaded` | A patch was downloaded and verified; it takes effect at the next start. |
+| `downloaded` | A patch was downloaded, verified and installed; it takes effect at the next start (Android). |
 | `unreachable` | The server could not be reached. Nothing changed; trying again is safe. |
-| `rejected` | A patch was offered but refused: invalid signature, wrong size or wrong hash. |
+| `rejected` | A patch was offered but refused: invalid signature, wrong size, wrong hash, or unpacked code that is not the one you signed. |
 
 ## Configuration
 
@@ -85,8 +117,11 @@ if (result.status == UpdateStatus.downloaded) {
 ## Platforms
 
 Android (arm64, arm, x64) and iOS devices (arm64). On desktop, web and the iOS simulator the
-package does nothing (`Realbird.instance.isSupported` is false). It is plain Dart: no native
-setup is needed. Requires Flutter 3.50 or later.
+package does nothing (`Realbird.instance.isSupported` is false). Requires Flutter 3.50 or later.
+
+The package is a Flutter plugin: the update logic is Dart, the same on both platforms, and the
+Android side adds the loader that picks the code at startup. It registers itself; you write no
+native code. iOS will get its counterpart with the interpreter.
 
 Patches and state live in the app's private storage (Application Support), under `realbird/`.
 
