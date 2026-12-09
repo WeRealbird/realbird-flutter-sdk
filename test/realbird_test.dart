@@ -305,6 +305,14 @@ void main() {
     expect(server.downloads, 1);
   });
 
+  test('the first start survives the app asking for its patch while the update runs', () async {
+    await offer(1, utf8.encode('patch'));
+    final sdk = updater();
+    final running = sdk.update();
+    expect(await Future.wait([sdk.currentPatch(), sdk.currentPatch(), sdk.checkForUpdate()]), hasLength(3));
+    expect((await running).status, UpdateStatus.downloaded);
+  });
+
   group('Android installer', () {
     List<int> pack(String code) => [...'RBP1'.codeUnits, 0, ...zlib.encode(utf8.encode(code))];
     File library() => File('${dir.path}/boot/libapp.so');

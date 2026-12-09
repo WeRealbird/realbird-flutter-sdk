@@ -1,4 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Patches are fetched from the developer's server. Release builds have no network
+         permission unless something asks for it. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application>
         <!-- Runs before any activity: picks the Dart code the Flutter engine will load. -->
         <provider

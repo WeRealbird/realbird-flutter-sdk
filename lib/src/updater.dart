@@ -349,8 +349,29 @@ class RealbirdUpdater {
     );
   }
 
+  Future<void>? _prepared;
+
   /// [trustInstaller]: keep a patch whose installed code was just set aside by the loader.
   Future<_State> _loadState({bool trustInstaller = false}) async {
+    // Done once, and awaited by everyone: at the very first start, the background update
+    // and the app's own calls would otherwise both reset the storage at the same time.
+    await (_prepared ??= _prepare());
+    return await _readState(trustInstaller: trustInstaller) ??
+        _State(releaseVersion: releaseVersion, patch: null, bad: const []);
+  }
+
+  /// First run, corrupted state, or the app was updated from the store: patches of
+  /// another release must never be reused.
+  Future<void> _prepare() async {
+    if (await _readState(trustInstaller: true) != null) return;
+    final patches = Directory(p.join(directory.path, 'patches'));
+    if (await patches.exists()) await patches.delete(recursive: true);
+    await installer?.uninstall();
+    await _saveState(_State(releaseVersion: releaseVersion, patch: null, bad: const []));
+  }
+
+  /// The state on disk, or null when there is none for this release.
+  Future<_State?> _readState({required bool trustInstaller}) async {
     try {
       if (await _stateFile.exists()) {
         final json = jsonDecode(await _stateFile.readAsString());
@@ -372,21 +393,11 @@ class RealbirdUpdater {
         }
       }
     } on FormatException {
-      // A corrupted state file is discarded below.
+      // A corrupted state file is discarded by the caller.
     } on FileSystemException {
       // Same.
     }
-
-    // First run, corrupted state, or the app was updated from the store: patches of
-    // another release must never be reused.
-    final patches = Directory(p.join(directory.path, 'patches'));
-    if (await patches.exists()) await patches.delete(recursive: true);
-    await installer?.uninstall();
-    // Saved at once, so this cleanup happens a single time and can never run under a
-    // download in progress.
-    final fresh = _State(releaseVersion: releaseVersion, patch: null, bad: const []);
-    await _saveState(fresh);
-    return fresh;
+    return null;
   }
 
   /// Written to a temporary file then renamed, so a crash never leaves half a state.
