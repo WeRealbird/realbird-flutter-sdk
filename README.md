@@ -32,11 +32,8 @@ The package is named `realbird`.
 ## Use
 
 1. Run `realbird init` in your app (see `realbird-cli`). It writes `realbird.yaml`.
-<!-- To enable when the repository is public: in pubspec.yaml,
-   realbird:
-     git: https://github.com/WeRealbird/realbird-flutter-sdk
--->
-2. Add the package. It is not on pub.dev yet, so point at a checkout of this repository:
+2. Add the package, from GitHub (`realbird: { git: https://github.com/WeRealbird/realbird-flutter-sdk }`
+   in `pubspec.yaml`) or from a checkout of this repository:
 
    ```bash
    flutter pub add realbird --path ../realbird-flutter-sdk
