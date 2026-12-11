@@ -1,6 +1,6 @@
 # realbird-flutter-sdk
 
-Flutter package for Realbird, open source and self-hostable code push for Flutter.
+Flutter package for [Realbird](https://realbird.dev), code push for Flutter.
 The package is named `realbird`.
 
 > **Available on Android.** A patch is downloaded, verified and **runs at the next start**,
@@ -8,7 +8,7 @@ The package is named `realbird`.
 
 ## What it does
 
-- Asks your `realbird-server` for a patch in the background, at startup.
+- Asks the Realbird server for a patch in the background, at startup.
 - Refuses any patch that is not signed with your key, for this app, release, platform,
   architecture and patch number. The signature is checked before anything is downloaded.
 - Downloads the patch, checks its size and hash, unpacks it into the app's private storage and
@@ -80,17 +80,7 @@ again: the patch runs. `realbird patch rollback <number>` withdraws it, with two
 - **Dart only.** A patch changes Dart code. A new asset, a plugin, or Android or iOS code need
   a new release.
 
-### Trying it on the Android emulator with a local server
-
-- The emulator reaches your computer at `10.0.2.2`: set `base_url: http://10.0.2.2:8000` in
-  `realbird.yaml`.
-- Android refuses plain HTTP. In `android/app/src/main/AndroidManifest.xml`, add
-  `android:usesCleartextTraffic="true"` on `<application>`. **Never ship
-  `usesCleartextTraffic`**: a real server is on HTTPS. The `INTERNET` permission needs no
-  action: the package declares it itself.
-- Build for the emulator's architecture: `realbird release android --arch x64`.
-- If the build stops because the NDK version Flutter asks for is not installed, set
-  `ndkVersion` in `android/app/build.gradle.kts` to the one you have.
+The `INTERNET` permission needs no action: the package declares it itself.
 
 To drive it yourself, set `auto_update: false` in `realbird.yaml`, then:
 
@@ -117,8 +107,8 @@ if (result.status == UpdateStatus.downloaded) {
 
 | Key | Default | Role |
 |---|---|---|
-| `app_id` | required | The app on your server |
-| `base_url` | required | Address of your `realbird-server` |
+| `app_id` | required | Your app |
+| `base_url` | required | Address of the server, written by `realbird init` |
 | `public_key` | required | Ed25519 public key patches must be signed with |
 | `auto_update` | `true` | `false`: the app decides when to check |
 | `report_events` | `true` | `false`: failed installs and rollbacks are not reported |
