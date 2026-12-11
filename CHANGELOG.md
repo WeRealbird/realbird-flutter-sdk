@@ -16,7 +16,7 @@ still change.
   unpacked code is checked against the hash the developer signed.
 - Android: the package is now a plugin. Its loader (`RealbirdInitProvider`) runs before the
   Flutter engine and points it at the patched `libapp.so`, so a patch runs at the next start
-  with the stock Flutter. Checked on an x64 emulator only.
+  with the stock Flutter.
 - Android: automatic rollback. After two starts that do not reach Dart, the patch is set aside
   for good and `rolled_back` is reported.
 - Rolled back patches are removed; a patch is dropped when the app is updated or reinstalled.

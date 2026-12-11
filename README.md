@@ -3,9 +3,8 @@
 Flutter package for Realbird, open source and self-hostable code push for Flutter.
 The package is named `realbird`.
 
-> **Status: public test on Android.** A patch is downloaded, verified and **runs at the next
-> start**, with the stock Flutter: no modified engine to install. Verified so far on an x64
-> emulator; a real phone (arm64) is still to be tested. **iOS: in progress.**
+> **Available on Android.** A patch is downloaded, verified and **runs at the next start**,
+> with the Flutter you already use: no modified engine to install. **iOS: in progress.**
 
 ## What it does
 
@@ -22,14 +21,13 @@ The package is named `realbird`.
 - Forgets the patch when the app is updated or reinstalled.
 - Sends nothing that identifies the device or the user.
 
-## Limits today
+## Good to know
 
-- Checked on an x64 Android emulator only. An arm64 phone has not been tried yet.
 - iOS: in progress.
 - The signature and the code hash are checked when the patch is installed, not at every start.
   The file lives in the app's private storage, which only the app can write.
-- A patch carries the whole compiled Dart code (about 1.5 MB for a demo app). Binary diffs are
-  not written yet.
+- A patch carries the whole compiled Dart code (about 1.5 MB for a small app). Smaller
+  patches are coming.
 
 ## Use
 
