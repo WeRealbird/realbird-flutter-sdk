@@ -46,6 +46,18 @@ const patchKindFull = 0;
 /// The download is a binary difference against the release's code (bsdiff).
 const patchKindDiff = 1;
 
+/// The patch formats this SDK applies, in the form the CLI looks for in the compiled code
+/// of a release to choose what to send it (SPEC § 4.1, "Qui reçoit quel format").
+///
+/// It is the only list of formats: [supportedPatchFormats] is read from it when the app
+/// runs, so the text stays in the compiled code. A new format changes it ("0,1,2").
+const patchFormatsMarker = 'realbird-patch-formats:0,1';
+
+/// The formats [AndroidPatchInstaller] accepts, read from [patchFormatsMarker].
+final Set<int> supportedPatchFormats = Set.unmodifiable(
+  patchFormatsMarker.substring(patchFormatsMarker.indexOf(':') + 1).split(',').map(int.parse),
+);
+
 /// Android: the patched `libapp.so` is written where the Realbird loader
 /// (`RealbirdInitProvider`, in this package's Android code) picks it up before the
 /// Flutter engine starts.
@@ -71,7 +83,7 @@ class AndroidPatchInstaller implements PatchInstaller {
     if (header.length < 5 || !_startsWithMagic(header)) {
       throw const PatchInstallException('Not a Realbird patch file.');
     }
-    if (header[4] != patchKindFull && header[4] != patchKindDiff) {
+    if (!supportedPatchFormats.contains(header[4])) {
       throw PatchInstallException('Patch format ${header[4]} needs a newer Realbird SDK.');
     }
 

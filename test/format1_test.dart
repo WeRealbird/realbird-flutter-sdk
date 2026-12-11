@@ -5,6 +5,8 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:realbird/realbird.dart';
+import 'package:realbird/src/installer.dart'
+    show patchFormatsMarker, patchKindDiff, patchKindFull, supportedPatchFormats;
 
 import 'support/patches.dart';
 
@@ -67,6 +69,12 @@ void main() {
     diff: diff ?? [0, 0, 0, (0x58 - 0x64) & 0xff, 0, 0, 0, 0, 0, 0, 0, 0x21],
     extra: extra ?? utf8.encode('NEW'),
   );
+
+  test('the marker the CLI looks for lists exactly the formats the SDK applies', () {
+    // The CLI sends a difference only to releases whose compiled code holds this text.
+    expect(patchFormatsMarker, 'realbird-patch-formats:0,1');
+    expect(supportedPatchFormats, {patchKindFull, patchKindDiff});
+  });
 
   test('applies a hand-made difference to the release code stored in the APK', () async {
     installApp(apkEntries: {'lib/arm64-v8a/libapp.so': release});
