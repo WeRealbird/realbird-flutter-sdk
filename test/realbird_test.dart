@@ -9,6 +9,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:realbird/realbird.dart';
 
+import 'support/patches.dart';
+
 const appId = '0190a1b2-0000-7000-8000-000000000001';
 const release = '1.4.0+12';
 const target = RealbirdTarget('android', 'arm64');
@@ -62,9 +64,17 @@ void main() {
     return base64.encode(signature.bytes);
   }
 
-  /// Makes the server offer patch [number] whose download is [bytes].
-  Future<void> offer(int number, List<int> bytes, {String? signature, String? downloadSha256, int? size}) async {
-    final artifactSha256 = sha256.convert(utf8.encode('patched code $number')).toString();
+  /// Makes the server offer patch [number] whose download is [bytes], and whose code once
+  /// unpacked is [code] ("patched code <number>" by default).
+  Future<void> offer(
+    int number,
+    List<int> bytes, {
+    String? signature,
+    String? downloadSha256,
+    int? size,
+    List<int>? code,
+  }) async {
+    final artifactSha256 = sha256.convert(code ?? utf8.encode('patched code $number')).toString();
     server.download = bytes;
     server.checkAnswer = {
       'patch_available': true,
@@ -82,13 +92,13 @@ void main() {
 
   RealbirdUpdater updater({String releaseVersion = release, bool reportEvents = true, PatchInstaller? installer}) =>
       RealbirdUpdater(
-    config: RealbirdConfig(appId: appId, baseUrl: base, publicKey: publicKey, reportEvents: reportEvents),
-    target: target,
-    releaseVersion: releaseVersion,
-    directory: dir,
-    installer: installer,
-    httpClient: server.client,
-  );
+        config: RealbirdConfig(appId: appId, baseUrl: base, publicKey: publicKey, reportEvents: reportEvents),
+        target: target,
+        releaseVersion: releaseVersion,
+        directory: dir,
+        installer: installer,
+        httpClient: server.client,
+      );
 
   setUp(() async {
     keyPair = await Ed25519().newKeyPair();
@@ -104,9 +114,7 @@ void main() {
   tearDown(() => dir.delete(recursive: true));
 
   test('reads realbird.yaml', () {
-    final config = RealbirdConfig.fromYaml(
-      'app_id: $appId\nbase_url: $base/\npublic_key: abc\nauto_update: false\n',
-    );
+    final config = RealbirdConfig.fromYaml('app_id: $appId\nbase_url: $base/\npublic_key: abc\nauto_update: false\n');
     expect(config.appId, appId);
     expect(config.baseUrl, base);
     expect(config.autoUpdate, isFalse);
@@ -174,7 +182,11 @@ void main() {
   test('a patch signed by another key is refused before any download', () async {
     final stranger = await Ed25519().newKeyPair();
     final artifactSha256 = sha256.convert(utf8.encode('patched code 1')).toString();
-    await offer(1, utf8.encode('evil'), signature: await sign(artifactSha256: artifactSha256, withKey: stranger));
+    await offer(
+      1,
+      utf8.encode('evil'),
+      signature: await sign(artifactSha256: artifactSha256, withKey: stranger),
+    );
     final result = await updater().update();
     expect(result.status, UpdateStatus.rejected);
     expect(server.downloads, 0);
@@ -369,6 +381,48 @@ void main() {
 
       expect((await updater(installer: installer).update()).status, UpdateStatus.downloaded);
       expect(library().existsSync(), isTrue);
+    });
+
+    group('with a difference against the release', () {
+      final release = utf8.encode('release code of 1.4.0+12');
+      final code = utf8.encode('release code of 1.4.1+12, with a fix');
+
+      /// The release code stored in the APK, as the Android loader describes it.
+      void installApp(List<int> library) {
+        File('${dir.path}/base.apk').writeAsBytesSync(apk({'lib/arm64-v8a/libapp.so': library}));
+        Directory('${dir.path}/boot').createSync();
+        File('${dir.path}/boot/locations').writeAsStringSync('apk=${dir.path}/base.apk\n');
+      }
+
+      // Same first 20 bytes, then all new.
+      List<int> patch() => format1(
+        codeSize: code.length,
+        base: release,
+        control: [(20, code.length - 20, 0)],
+        diff: List.filled(20, 0),
+        extra: code.sublist(20),
+      );
+
+      test('it is applied, and the code is the one the developer signed', () async {
+        installApp(release);
+        await offer(1, patch(), code: code);
+
+        final result = await updater(installer: AndroidPatchInstaller(dir, arch: 'arm64')).update();
+        expect(result.status, UpdateStatus.downloaded);
+        expect(library().readAsBytesSync(), code);
+      });
+
+      test('made for another release, it is refused and reported', () async {
+        installApp(utf8.encode('release code of 1.3.9+11'));
+        await offer(1, patch(), code: code);
+
+        final sdk = updater(installer: AndroidPatchInstaller(dir, arch: 'arm64'));
+        expect((await sdk.update()).status, UpdateStatus.rejected);
+        expect(library().existsSync(), isFalse);
+        expect(await sdk.currentPatch(), isNull);
+        await pumpEventQueue();
+        expect(server.events.single['type'], 'install_failed');
+      });
     });
 
     test('a withdrawn patch stops being loaded', () async {

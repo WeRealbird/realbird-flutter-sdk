@@ -5,6 +5,7 @@ import android.app.Application;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -27,6 +28,8 @@ import java.nio.charset.StandardCharsets;
  * <ul>
  *   <li>libapp.so: the patched Dart code;
  *   <li>apk: when the app was last installed, so a patch never outlives its release;
+ *   <li>locations: where the release's code is, for patches that are a difference against it
+ *       (written here, read by Dart);
  *   <li>pending: screens opened with the patch that Dart has not confirmed yet;
  *   <li>failed: the patch was set aside after crashing, for Dart to report.
  * </ul>
@@ -69,6 +72,13 @@ public class RealbirdInitProvider extends ContentProvider {
       if (boot.isDirectory() || boot.mkdirs()) {
         write(apk, installed);
       }
+    }
+
+    try {
+      writeLocations(context, boot);
+    } catch (IOException e) {
+      // Only differences need it: a patch of the whole code still installs.
+      Log.w(TAG, "Cannot record where the app is installed.", e);
     }
 
     if (!library.isFile()) {
@@ -130,6 +140,41 @@ public class RealbirdInitProvider extends ContentProvider {
             });
   }
 
+  /**
+   * Tells Dart where the release's code is, for the patches that are a difference against it
+   * (SPEC § 4.1): extracted to the native library directory, or stored in the base APK or the
+   * split APK of the architecture. Paths change with every update of the app, hence at every
+   * start. Written to a temporary file then renamed, so Dart never reads half of it.
+   */
+  private static void writeLocations(Context context, File boot) throws IOException {
+    if (!boot.isDirectory() && !boot.mkdirs()) {
+      return;
+    }
+    ApplicationInfo info = context.getApplicationInfo();
+    StringBuilder text = new StringBuilder();
+    if (info.nativeLibraryDir != null) {
+      text.append("native=").append(info.nativeLibraryDir).append('\n');
+    }
+    if (info.sourceDir != null) {
+      text.append("apk=").append(info.sourceDir).append('\n');
+    }
+    if (info.splitSourceDirs != null) {
+      for (String split : info.splitSourceDirs) {
+        text.append("split=").append(split).append('\n');
+      }
+    }
+    File locations = new File(boot, "locations");
+    if (text.toString().equals(read(locations, 64 * 1024))) {
+      return;
+    }
+    File tmp = new File(boot, "locations.tmp");
+    write(tmp, text.toString());
+    if (!tmp.renameTo(locations)) {
+      tmp.delete();
+      throw new IOException("Cannot rename " + tmp);
+    }
+  }
+
   private static boolean isMainProcess(Context context) {
     String name;
     if (Build.VERSION.SDK_INT >= 28) {
@@ -150,12 +195,21 @@ public class RealbirdInitProvider extends ContentProvider {
   }
 
   private static String read(File file) {
+    return read(file, 256);
+  }
+
+  /** The text of a small file, up to its first NUL byte and at most max bytes, or null. */
+  private static String read(File file, int max) {
     if (!file.isFile()) {
       return null;
     }
     try (FileInputStream in = new FileInputStream(file)) {
-      byte[] buffer = new byte[256];
-      int length = in.read(buffer);
+      byte[] buffer = new byte[max];
+      int length = 0;
+      int count;
+      while (length < max && (count = in.read(buffer, length, max - length)) > 0) {
+        length += count;
+      }
       if (length <= 0) {
         return null;
       }

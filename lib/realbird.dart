@@ -71,7 +71,7 @@ class Realbird {
       releaseVersion: '${info.version}+${info.buildNumber}',
       directory: directory,
       // iOS keeps its patches on disk until the interpreter engine exists.
-      installer: target.platform == 'android' ? AndroidPatchInstaller(directory) : null,
+      installer: target.platform == 'android' ? AndroidPatchInstaller(directory, arch: target.arch) : null,
     );
     await updater.confirmStart();
     final realbird = Realbird._(updater);

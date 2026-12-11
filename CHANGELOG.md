@@ -14,6 +14,12 @@ still change.
   architecture and patch number. The signature is checked before anything is downloaded.
 - Downloads are checked for size and SHA-256, unpacked (`RBP1` patch file, format 0), and the
   unpacked code is checked against the hash the developer signed.
+- Patches can now be a binary difference against the release installed on the device: much
+  smaller downloads, same guarantees (the result is checked against the code the developer
+  signed before it ever runs).
+- Every value in a difference is bounds-checked; a patch that does not match the installed
+  release is refused and reported.
+- `AndroidPatchInstaller` takes two optional parameters: `arch` and `maxCodeBytes`.
 - Android: the package is now a plugin. Its loader (`RealbirdInitProvider`) runs before the
   Flutter engine and points it at the patched `libapp.so`, so a patch runs at the next start
   with the stock Flutter.

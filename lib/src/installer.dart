@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import 'diff.dart';
+import 'release_code.dart';
+
 /// Thrown when a downloaded patch cannot be turned into the code the developer signed.
 class PatchInstallException implements Exception {
   const PatchInstallException(this.reason);
@@ -40,12 +43,22 @@ const patchMagic = [0x52, 0x42, 0x50, 0x31]; // "RBP1"
 /// The download holds the whole compiled Dart code, zlib-compressed.
 const patchKindFull = 0;
 
+/// The download is a binary difference against the release's code (bsdiff).
+const patchKindDiff = 1;
+
 /// Android: the patched `libapp.so` is written where the Realbird loader
 /// (`RealbirdInitProvider`, in this package's Android code) picks it up before the
 /// Flutter engine starts.
+///
+/// [arch] (`arm64`, `arm` or `x64`) narrows the search for the release's code that a
+/// difference applies to; without it, every architecture of the APK is tried.
+/// [maxCodeBytes] bounds the size of the code a patch may produce.
 class AndroidPatchInstaller implements PatchInstaller {
-  AndroidPatchInstaller(Directory directory) : _boot = Directory(p.join(directory.path, 'boot'));
+  AndroidPatchInstaller(Directory directory, {this.arch, this.maxCodeBytes = 512 * 1024 * 1024})
+    : _boot = Directory(p.join(directory.path, 'boot'));
 
+  final String? arch;
+  final int maxCodeBytes;
   final Directory _boot;
 
   File get _library => File(p.join(_boot.path, 'libapp.so'));
@@ -54,34 +67,25 @@ class AndroidPatchInstaller implements PatchInstaller {
 
   @override
   Future<void> install(File download, String artifactSha256) async {
-    final header = await download.openRead(0, 5).fold<List<int>>([], (all, chunk) => all..addAll(chunk));
-    if (header.length != 5 || !_startsWithMagic(header)) {
+    final header = await download.openRead(0, DiffHeader.length).fold<List<int>>([], (all, c) => all..addAll(c));
+    if (header.length < 5 || !_startsWithMagic(header)) {
       throw const PatchInstallException('Not a Realbird patch file.');
     }
-    if (header[4] != patchKindFull) {
+    if (header[4] != patchKindFull && header[4] != patchKindDiff) {
       throw PatchInstallException('Patch format ${header[4]} needs a newer Realbird SDK.');
     }
 
     await _boot.create(recursive: true);
     final tmp = File('${_library.path}.tmp');
-    final digest = _DigestSink();
-    final hasher = sha256.startChunkedConversion(digest);
-    final sink = tmp.openWrite();
+    final String digest;
     try {
-      await for (final chunk in download.openRead(5).transform(zlib.decoder)) {
-        hasher.add(chunk);
-        sink.add(chunk);
-      }
-    } on FormatException {
-      await sink.close();
+      digest = header[4] == patchKindFull ? await _unpack(download, tmp) : await _applyDiff(download, header, tmp);
+    } catch (_) {
       await _delete(tmp);
-      throw const PatchInstallException('The patch cannot be unpacked.');
+      rethrow;
     }
-    await sink.flush();
-    await sink.close();
-    hasher.close();
 
-    if (digest.value.toString() != artifactSha256.toLowerCase()) {
+    if (digest != artifactSha256.toLowerCase()) {
       await _delete(tmp);
       throw const PatchInstallException('The unpacked code is not the one the developer signed.');
     }
@@ -90,6 +94,39 @@ class AndroidPatchInstaller implements PatchInstaller {
     await tmp.rename(_library.path);
     await _delete(_pending);
     await _delete(_failed);
+  }
+
+  /// Format 0: the code, inflated. Returns its SHA-256.
+  Future<String> _unpack(File download, File output) async {
+    final digest = _DigestSink();
+    final hasher = sha256.startChunkedConversion(digest);
+    final sink = output.openWrite();
+    var size = 0;
+    try {
+      await for (final chunk in download.openRead(5).transform(zlib.decoder)) {
+        size += chunk.length;
+        if (size > maxCodeBytes) throw const PatchInstallException('The patch unpacks to too much code.');
+        hasher.add(chunk);
+        sink.add(chunk);
+      }
+    } on FormatException {
+      throw const PatchInstallException('The patch cannot be unpacked.');
+    } finally {
+      await sink.close();
+    }
+    hasher.close();
+    return digest.value.toString();
+  }
+
+  /// Format 1: the difference, applied to the code of the installed release. Returns the
+  /// SHA-256 of the result.
+  Future<String> _applyDiff(File download, List<int> header, File output) async {
+    final diff = DiffHeader.parse(header, await download.length(), maxCodeBytes: maxCodeBytes);
+    final base = await findReleaseCode(_boot, diff.baseSha256, arch: arch);
+    if (base == null) {
+      throw const PatchInstallException('The code of the installed release is not the one this patch was made for.');
+    }
+    return applyDiff(patch: download, header: diff, base: base, output: output);
   }
 
   @override
