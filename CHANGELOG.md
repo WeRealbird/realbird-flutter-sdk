@@ -5,6 +5,7 @@
 First working version, in public test on Android. Not published on pub.dev, and the API may
 still change.
 
+- CI on GitHub Actions: analysis and tests at every push.
 - `Realbird.initialize()` reads `realbird.yaml` from the app assets and checks for a patch in
   the background, without delaying startup.
 - `checkForUpdate()`, `update()` and `currentPatchNumber()` to drive updates yourself
