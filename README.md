@@ -3,11 +3,9 @@
 Flutter package for Realbird, open source and self-hostable code push for Flutter.
 The package is named `realbird`.
 
-> **Status: pre-alpha.** On Android a patch is downloaded, verified and **runs at the next
-> start**, with the stock Flutter: no modified engine to install. This was checked on an x64
-> emulator only, not yet on an arm64 phone. On iOS the patch is downloaded and verified but
-> **has no effect yet**: Apple requires an interpreter, which is not written. Android and iOS
-> will ship together; this is not an Android-only product. Do not use it in production.
+> **Status: public test on Android.** A patch is downloaded, verified and **runs at the next
+> start**, with the stock Flutter: no modified engine to install. Verified so far on an x64
+> emulator; a real phone (arm64) is still to be tested. **iOS: in progress.**
 
 ## What it does
 
@@ -27,7 +25,7 @@ The package is named `realbird`.
 ## Limits today
 
 - Checked on an x64 Android emulator only. An arm64 phone has not been tried yet.
-- iOS: the patch is downloaded and verified, then nothing happens.
+- iOS: in progress.
 - The signature and the code hash are checked when the patch is installed, not at every start.
   The file lives in the app's private storage, which only the app can write.
 - A patch carries the whole compiled Dart code (about 1.5 MB for a demo app). Binary diffs are
@@ -36,6 +34,10 @@ The package is named `realbird`.
 ## Use
 
 1. Run `realbird init` in your app (see `realbird-cli`). It writes `realbird.yaml`.
+<!-- To enable when the repository is public: in pubspec.yaml,
+   realbird:
+     git: https://github.com/WeRealbird/realbird-flutter-sdk
+-->
 2. Add the package. It is not on pub.dev yet, so point at a checkout of this repository:
 
    ```bash
@@ -66,19 +68,31 @@ The package is named `realbird`.
 That is all: the check runs in the background and never delays startup. No change to the
 Android project is needed.
 
-Then, with `realbird-cli`: `realbird release android`, install the APK it built, change some
-Dart code, `realbird patch android`. Open the app (it downloads the patch), close it and open
-it again: the patch runs. `realbird patch rollback <number>` withdraws it.
+Then, with `realbird-cli`: `realbird release android`, **install the APK it built before
+changing any code**, change some Dart code, `realbird patch android`. Open the app (it
+downloads the patch), close it completely (swipe it out of the recent apps) and open it
+again: the patch runs. `realbird patch rollback <number>` withdraws it, with two launches too.
+
+### When nothing seems to happen
+
+- **Two launches.** The first downloads the patch, the second applies it. Sending the app to
+  the background is not closing it.
+- **Install order.** `flutter install` installs the latest build. Run after `realbird patch`,
+  it installs the modified code directly and you are no longer testing the patch.
+- **Settings frozen in the release.** A missing `Realbird.initialize()` in `main()`, a
+  `base_url` the device cannot reach, or plain HTTP without `usesCleartextTraffic` cannot be
+  fixed by a patch. Fix them, raise `version` in `pubspec.yaml`, and release again.
+- **Dart only.** A patch changes Dart code. A new asset, a plugin, or Android or iOS code need
+  a new release.
 
 ### Trying it on the Android emulator with a local server
 
 - The emulator reaches your computer at `10.0.2.2`: set `base_url: http://10.0.2.2:8000` in
   `realbird.yaml`.
-- A release build has no network permission by default, and Android refuses plain HTTP. In
-  `android/app/src/main/AndroidManifest.xml`, add
-  `<uses-permission android:name="android.permission.INTERNET"/>` and
+- Android refuses plain HTTP. In `android/app/src/main/AndroidManifest.xml`, add
   `android:usesCleartextTraffic="true"` on `<application>`. **Never ship
-  `usesCleartextTraffic`**: a real server is on HTTPS.
+  `usesCleartextTraffic`**: a real server is on HTTPS. The `INTERNET` permission needs no
+  action: the package declares it itself.
 - Build for the emulator's architecture: `realbird release android --arch x64`.
 - If the build stops because the NDK version Flutter asks for is not installed, set
   `ndkVersion` in `android/app/build.gradle.kts` to the one you have.
@@ -121,7 +135,7 @@ package does nothing (`Realbird.instance.isSupported` is false). Requires Flutte
 
 The package is a Flutter plugin: the update logic is Dart, the same on both platforms, and the
 Android side adds the loader that picks the code at startup. It registers itself; you write no
-native code. iOS will get its counterpart with the interpreter.
+native code. iOS: in progress.
 
 Patches and state live in the app's private storage (Application Support), under `realbird/`.
 

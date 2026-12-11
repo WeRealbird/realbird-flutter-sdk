@@ -2,7 +2,8 @@
 
 ## 0.0.1 (unreleased)
 
-First working version. Pre-alpha: not published on pub.dev, and the API may still change.
+First working version, in public test on Android. Not published on pub.dev, and the API may
+still change.
 
 - `Realbird.initialize()` reads `realbird.yaml` from the app assets and checks for a patch in
   the background, without delaying startup.
@@ -18,5 +19,6 @@ First working version. Pre-alpha: not published on pub.dev, and the API may stil
 - Android: automatic rollback. After two starts that do not reach Dart, the patch is set aside
   for good and `rolled_back` is reported.
 - Rolled back patches are removed; a patch is dropped when the app is updated or reinstalled.
-- iOS: same API; the patch is downloaded and verified but has no effect until the interpreter
-  exists. Does nothing on desktop, web and the iOS simulator.
+- Android: the package declares the `INTERNET` permission itself.
+- Fixed: a blank screen on first launch, when two reads of the stored state crossed.
+- iOS: in progress. Does nothing on desktop, web and the iOS simulator.
