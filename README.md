@@ -1,10 +1,14 @@
-# realbird-flutter-sdk
+# Realbird
 
-Flutter package for [Realbird](https://realbird.dev), code push for Flutter.
-The package is named `realbird`.
+Code push for Flutter. Ship a Dart fix to the apps already installed on your users' devices,
+in minutes, without publishing a new version to the stores. This package is the part that
+lives in your app; the [Realbird CLI](https://github.com/WeRealbird/realbird-cli) sends the
+patches.
 
 > **Available on Android.** A patch is downloaded, verified and **runs at the next start**,
 > with the Flutter you already use: no modified engine to install. **iOS: in progress.**
+
+Full guide: [realbird.dev/en/docs/quickstart](https://realbird.dev/en/docs/quickstart/).
 
 ## What it does
 
@@ -26,17 +30,24 @@ The package is named `realbird`.
 - iOS: in progress.
 - The signature and the code hash are checked when the patch is installed, not at every start.
   The file lives in the app's private storage, which only the app can write.
-- A patch carries the whole compiled Dart code (about 1.5 MB for a small app). Smaller
-  patches are coming.
+- A patch changes Dart code. A new asset, a plugin, or native code need a new release.
 
 ## Use
 
-1. Run `realbird init` in your app (see `realbird-cli`). It writes `realbird.yaml`.
-2. Add the package, from GitHub (`realbird: { git: https://github.com/WeRealbird/realbird-flutter-sdk }`
-   in `pubspec.yaml`) or from a checkout of this repository:
+1. Install the CLI and create your account, then register your app from its root folder:
 
    ```bash
-   flutter pub add realbird --path ../realbird-flutter-sdk
+   dart pub global activate --source git https://github.com/WeRealbird/realbird-cli
+   realbird signup
+   realbird init
+   ```
+
+   `realbird init` writes `realbird.yaml` and creates your signing key. Back that key up.
+
+2. Add the package:
+
+   ```bash
+   flutter pub add realbird
    ```
 
 3. Ship `realbird.yaml` with the app, in `pubspec.yaml`:
@@ -63,7 +74,7 @@ The package is named `realbird`.
 That is all: the check runs in the background and never delays startup. No change to the
 Android project is needed.
 
-Then, with `realbird-cli`: `realbird release android`, **install the APK it built before
+Then, with the CLI: `realbird release android`, **install the APK it built before
 changing any code**, change some Dart code, `realbird patch android`. Open the app (it
 downloads the patch), close it completely (swipe it out of the recent apps) and open it
 again: the patch runs. `realbird patch rollback <number>` withdraws it, with two launches too.
@@ -74,9 +85,8 @@ again: the patch runs. `realbird patch rollback <number>` withdraws it, with two
   the background is not closing it.
 - **Install order.** `flutter install` installs the latest build. Run after `realbird patch`,
   it installs the modified code directly and you are no longer testing the patch.
-- **Settings frozen in the release.** A missing `Realbird.initialize()` in `main()`, a
-  `base_url` the device cannot reach, or plain HTTP without `usesCleartextTraffic` cannot be
-  fixed by a patch. Fix them, raise `version` in `pubspec.yaml`, and release again.
+- **Settings frozen in the release.** A missing `Realbird.initialize()` in `main()`, or
+  `realbird.yaml` missing from the assets, cannot be fixed by a patch. Fix them, raise `version` in `pubspec.yaml`, and release again.
 - **Dart only.** A patch changes Dart code. A new asset, a plugin, or Android or iOS code need
   a new release.
 
@@ -115,12 +125,10 @@ if (result.status == UpdateStatus.downloaded) {
 
 ## Platforms
 
-Android (arm64, arm, x64) and iOS devices (arm64). On desktop, web and the iOS simulator the
-package does nothing (`Realbird.instance.isSupported` is false). Requires Flutter 3.50 or later.
+Android (arm64, arm, x64). iOS: in progress. On desktop, web and the iOS simulator the package
+does nothing (`Realbird.instance.isSupported` is false). Requires Flutter 3.50 or later.
 
-The package is a Flutter plugin: the update logic is Dart, the same on both platforms, and the
-Android side adds the loader that picks the code at startup. It registers itself; you write no
-native code. iOS: in progress.
+The package is a Flutter plugin that registers itself: you write no native code.
 
 Patches and state live in the app's private storage (Application Support), under `realbird/`.
 
