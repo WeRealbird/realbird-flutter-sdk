@@ -31,7 +31,9 @@ import java.nio.charset.StandardCharsets;
  *   <li>locations: where the release's code is, for patches that are a difference against it
  *       (written here, read by Dart);
  *   <li>pending: screens opened with the patch that Dart has not confirmed yet;
- *   <li>failed: the patch was set aside after crashing, for Dart to report.
+ *   <li>failed: the patch was set aside after crashing, for Dart to report;
+ *   <li>restart: the delay before restarting the app in the background when a new patch is
+ *       waiting, when realbird.yaml asks for it (read by {@link RealbirdRestart}).
  * </ul>
  *
  * <p>Nothing here can stop the app from starting: on any error, it runs the release.
@@ -45,7 +47,13 @@ public class RealbirdInitProvider extends ContentProvider {
     try {
       Context context = getContext();
       if (context != null && isMainProcess(context)) {
-        start(context.getApplicationContext());
+        Context application = context.getApplicationContext();
+        try {
+          start(application);
+        } finally {
+          RealbirdRestart.watch(
+              (Application) application, new File(application.getFilesDir(), "realbird/boot"));
+        }
       }
     } catch (Throwable error) {
       Log.e(TAG, "Patch ignored, starting on the release.", error);
@@ -194,7 +202,7 @@ public class RealbirdInitProvider extends ContentProvider {
     }
   }
 
-  private static String read(File file) {
+  static String read(File file) {
     return read(file, 256);
   }
 

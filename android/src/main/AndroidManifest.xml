@@ -10,5 +10,10 @@
             android:authorities="${applicationId}.realbird-init"
             android:exported="false"
             android:initOrder="1000" />
+        <!-- realbird.yaml, restart_in_background: the alarm that restarts the app while it
+             sits in the background, so a new patch applies without the user closing it. -->
+        <receiver
+            android:name="dev.realbird.realbird.RealbirdRestartReceiver"
+            android:exported="false" />
     </application>
 </manifest>

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.2
+
+- Your dashboard now counts installs: the SDK reports each patch it installs. Reports are
+  kept on the device and sent as soon as the network is back. Still no device or user
+  identifier.
+- The app also checks for a patch when it comes back to the foreground, not only at launch:
+  at most once every 10 minutes by default. Set it with `check_interval_minutes` in
+  `realbird.yaml`.
+- More reliable: a patch already downloaded is not downloaded again if the app is closed
+  while it installs, and several calls to `Realbird.initialize()` share a single start.
+- Android, off by default: `restart_in_background: true`. When a patch is ready and the app
+  has been in the background for `restart_after_minutes` (2 by default), the app restarts
+  without showing anything, so your users come back to the new code without closing the app
+  themselves. Never while the app is in use, playing audio or running a foreground service.
+
 ## 0.0.1
 
 First release, available on Android; iOS is in progress. The API may still change before 1.0.

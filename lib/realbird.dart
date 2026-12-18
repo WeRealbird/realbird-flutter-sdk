@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'src/config.dart';
+import 'src/foreground.dart';
 import 'src/installer.dart';
 import 'src/updater.dart';
 
@@ -45,12 +46,26 @@ class Realbird {
   /// there, starts looking for a patch in the background. Never delays startup on the
   /// network, and never throws because the server is unreachable.
   ///
+  /// Calls made while it runs, or after, get the same instance: only one looks for patches.
+  ///
   /// Throws a [FormatException] when realbird.yaml is missing from the assets or invalid:
   /// that is a build mistake, better seen at once than discovered in production.
   static Future<Realbird> initialize({String configAsset = 'realbird.yaml', AssetBundle? bundle}) async {
     final existing = _instance;
     if (existing != null) return existing;
+    final running = _initializing ??= _initialize(configAsset, bundle);
+    try {
+      return await running;
+    } catch (_) {
+      // A failed start can be tried again.
+      if (identical(_initializing, running)) _initializing = null;
+      rethrow;
+    }
+  }
 
+  static Future<Realbird>? _initializing;
+
+  static Future<Realbird> _initialize(String configAsset, AssetBundle? bundle) async {
     final String source;
     try {
       source = await (bundle ?? rootBundle).loadString(configAsset);
@@ -65,18 +80,22 @@ class Realbird {
     final info = await PackageInfo.fromPlatform();
     final support = await getApplicationSupportDirectory();
     final directory = Directory(p.join(support.path, 'realbird'));
+    // iOS keeps its patches on disk until the interpreter engine exists.
+    final installer = target.platform == 'android' ? AndroidPatchInstaller(directory, arch: target.arch) : null;
     final updater = RealbirdUpdater(
       config: config,
       target: target,
       releaseVersion: '${info.version}+${info.buildNumber}',
       directory: directory,
-      // iOS keeps its patches on disk until the interpreter engine exists.
-      installer: target.platform == 'android' ? AndroidPatchInstaller(directory, arch: target.arch) : null,
+      installer: installer,
     );
     await updater.confirmStart();
+    await installer?.setBackgroundRestart(config.restartInBackground ? config.restartAfter : null);
     final realbird = Realbird._(updater);
     _instance = realbird;
-    if (config.autoUpdate) unawaited(realbird.update());
+    if (config.autoUpdate) {
+      ForegroundChecks(interval: config.checkInterval, check: () => realbird.update()).start();
+    }
     return realbird;
   }
 

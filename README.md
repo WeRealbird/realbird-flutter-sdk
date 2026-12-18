@@ -12,10 +12,12 @@ Full guide: [realbird.dev/en/docs/quickstart](https://realbird.dev/en/docs/quick
 
 ## What it does
 
-- Asks the Realbird server for a patch in the background, at startup.
+- Asks the Realbird server for a patch in the background, at startup and each time the app
+  comes back to the foreground (at most once every 10 minutes by default).
 - Refuses any patch that is not signed with your key, for this app, release, platform,
   architecture and patch number. The signature is checked before anything is downloaded.
-- Downloads the patch, checks its size and hash, unpacks it into the app's private storage and
+- Downloads only what changed since your release (a few kilobytes for a small fix), checks
+  its size and hash, unpacks it into the app's private storage and
   checks that the unpacked code is exactly the one you signed.
 - On Android, runs the patch at the next start. A small loader in the package
   (`RealbirdInitProvider`) points the Flutter engine at the patched code before it starts.
@@ -23,6 +25,8 @@ Full guide: [realbird.dev/en/docs/quickstart](https://realbird.dev/en/docs/quick
   is set aside for good, the app runs the release again and the server is told.
 - Drops a patch you rolled back, and never goes back to an older one on its own.
 - Forgets the patch when the app is updated or reinstalled.
+- Tells your dashboard how many installs each patch reached. Reports wait on the device
+  until the network is back.
 - Sends nothing that identifies the device or the user.
 
 ## Good to know
@@ -121,7 +125,23 @@ if (result.status == UpdateStatus.downloaded) {
 | `base_url` | required | Address of the server, written by `realbird init` |
 | `public_key` | required | Ed25519 public key patches must be signed with |
 | `auto_update` | `true` | `false`: the app decides when to check |
-| `report_events` | `true` | `false`: failed installs and rollbacks are not reported |
+| `check_interval_minutes` | `10` | Minimum time between two checks when the app comes back to the foreground |
+| `restart_in_background` | `false` | Android. `true`: apply a ready patch by restarting the app while it is in the background |
+| `restart_after_minutes` | `2` | Time in the background before that restart |
+| `report_events` | `true` | `false`: installs, failed installs and rollbacks are not reported |
+
+### Applying a patch without waiting for the next launch
+
+By default a patch takes effect the next time the app starts. On Android you can go further:
+
+```yaml
+restart_in_background: true
+restart_after_minutes: 2
+```
+
+When a patch is ready and the app has been in the background for two minutes, it restarts
+without showing anything. Your users come back to the new code without having closed the app.
+It never happens while the app is in use, playing audio or running a foreground service.
 
 ## Platforms
 

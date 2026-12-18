@@ -135,7 +135,7 @@ class RealbirdUpdater {
       if (failed != null) {
         await _delete(File(failed.path));
         await _saveState(_State(releaseVersion: releaseVersion, patch: null, bad: [...state.bad, failed.number]));
-        _report(failed.number, 'rolled_back');
+        await _report(failed.number, 'rolled_back');
       }
     }
     await installer.confirmBoot();
@@ -155,6 +155,8 @@ class RealbirdUpdater {
     } on _Unreachable catch (e) {
       return UpdateResult(UpdateStatus.unreachable, reason: e.reason);
     }
+    // The server answers: events a previous start could not send go out now.
+    unawaited(sendPendingEvents());
 
     // A patch the developer withdrew is dropped before anything else.
     final rolledBack = _rolledBack(answer);
@@ -164,7 +166,7 @@ class RealbirdUpdater {
       await installer?.uninstall();
       state = _State(releaseVersion: releaseVersion, patch: null, bad: state.bad);
       await _saveState(state);
-      _report(installed.number, 'rolled_back');
+      await _report(installed.number, 'rolled_back');
     }
 
     final offered = answer['patch'];
@@ -192,8 +194,8 @@ class RealbirdUpdater {
       return UpdateResult(UpdateStatus.upToDate, patchNumber: state.patch?.number);
     }
 
-    UpdateResult reject(String reason) {
-      _report(number, 'install_failed');
+    Future<UpdateResult> reject(String reason) async {
+      await _report(number, 'install_failed');
       return UpdateResult(UpdateStatus.rejected, patchNumber: number, reason: reason);
     }
 
@@ -216,12 +218,18 @@ class RealbirdUpdater {
     final patchesDir = Directory(p.join(directory.path, 'patches'));
     await patchesDir.create(recursive: true);
     final partial = File(p.join(patchesDir.path, '$number.partial'));
-    final String? digest;
-    try {
-      digest = await _download(Uri.parse(url), partial, size);
-    } on _Unreachable catch (e) {
-      await _delete(partial);
-      return UpdateResult(UpdateStatus.unreachable, patchNumber: number, reason: e.reason);
+    String? digest;
+    // The app may have been closed after downloading, while installing (slow on small
+    // phones): a complete file with the announced hash is not downloaded again.
+    if (await _isDownloaded(partial, size, downloadSha256)) {
+      digest = downloadSha256.toLowerCase();
+    } else {
+      try {
+        digest = await _download(Uri.parse(url), partial, size);
+      } on _Unreachable catch (e) {
+        await _delete(partial);
+        return UpdateResult(UpdateStatus.unreachable, patchNumber: number, reason: e.reason);
+      }
     }
     if (digest != downloadSha256.toLowerCase()) {
       await _delete(partial);
@@ -257,6 +265,10 @@ class RealbirdUpdater {
       ),
     );
     if (previous != null && previous.path != finalFile.path) await _delete(File(previous.path));
+
+    // Only where the patch runs at the next start: on iOS, until its engine exists, a
+    // downloaded patch stays without effect and is not an installation.
+    if (installer != null) await _report(number, 'installed');
 
     return UpdateResult(UpdateStatus.downloaded, patchNumber: number);
   }
@@ -327,26 +339,139 @@ class RealbirdUpdater {
     return output.value.toString();
   }
 
-  /// Fire and forget: reporting must never delay or break an update.
-  void _report(int patchNumber, String type) {
+  /// Whether [file] is already the whole download: [size] bytes with [sha256Hex].
+  Future<bool> _isDownloaded(File file, int size, String sha256Hex) async {
+    try {
+      if (!await file.exists() || await file.length() != size) return false;
+      return (await sha256.bind(file.openRead()).first).toString() == sha256Hex.toLowerCase();
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  File get _eventsFile => File(p.join(directory.path, 'events.json'));
+
+  /// Events waiting to be sent are kept at most this many, the oldest dropped first.
+  static const maxPendingEvents = 50;
+
+  Future<void> _eventsLock = Future.value();
+  Future<void>? _sending;
+  bool _sendAgain = false;
+  int _eventCounter = 0;
+
+  /// Runs [action] alone on the events file, whatever else is reading or writing it.
+  Future<T> _withEvents<T>(Future<T> Function() action) {
+    final result = _eventsLock.then((_) => action());
+    _eventsLock = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  /// Records [type] for [patchNumber] on disk, then tries to send it. An event that cannot
+  /// be sent now (offline, server down, app closed right away) goes out after a later check.
+  /// Reporting never delays an update on the network, and never breaks it.
+  Future<void> _report(int patchNumber, String type) async {
     if (!config.reportEvents) return;
-    unawaited(
-      _http
+    final event = {
+      // Local only, to remove the event once sent: never sent to the server.
+      'id': '${DateTime.now().microsecondsSinceEpoch}-${_eventCounter++}',
+      'app_id': config.appId,
+      'release_version': releaseVersion,
+      'platform': target.platform,
+      'arch': target.arch,
+      'patch_number': patchNumber,
+      'type': type,
+    };
+    try {
+      await _withEvents(() async {
+        final pending = [...await _readEvents(), event];
+        final excess = pending.length - maxPendingEvents;
+        await _writeEvents(excess > 0 ? pending.skip(excess) : pending);
+      });
+    } on FileSystemException {
+      // Without the file, the event is still sent below if the server is reachable.
+      unawaited(_send(event));
+      return;
+    }
+    unawaited(sendPendingEvents());
+  }
+
+  /// Sends the events recorded on this device and not yet received by the server. Completes
+  /// when they are sent, or when the server cannot be reached (they stay for next time).
+  /// Never throws. Calls made while a send runs share it, and it goes round once more for
+  /// whatever they recorded.
+  Future<void> sendPendingEvents() {
+    if (!config.reportEvents) return Future.value();
+    _sendAgain = true;
+    return _sending ??= _sendPendingEvents();
+  }
+
+  Future<void> _sendPendingEvents() async {
+    try {
+      while (_sendAgain) {
+        _sendAgain = false;
+        if (!await _sendRecordedEvents()) return; // The server is out of reach: next time.
+      }
+    } on FileSystemException {
+      // Next time.
+    } finally {
+      // Cleared here and not after completion, so a call made from now on starts a new run.
+      _sending = null;
+    }
+  }
+
+  /// Sends the recorded events in order and forgets those sent. False when one could not be.
+  Future<bool> _sendRecordedEvents() async {
+    final pending = await _withEvents(_readEvents);
+    final done = <Object?>{};
+    var reachable = true;
+    for (final event in pending) {
+      if (!await _send(event)) {
+        reachable = false;
+        break;
+      }
+      done.add(event['id']);
+    }
+    if (done.isNotEmpty) {
+      await _withEvents(() async {
+        await _writeEvents((await _readEvents()).where((e) => !done.contains(e['id'])));
+      });
+    }
+    return reachable;
+  }
+
+  /// True when the server received [event], or refused it for good (an app or a patch it
+  /// does not know): keeping it would only repeat the refusal.
+  Future<bool> _send(Map<String, dynamic> event) async {
+    try {
+      final response = await _http
           .post(
             Uri.parse('${config.baseUrl}/api/v1/patches/events'),
             headers: const {'Content-Type': 'application/json', 'Accept': 'application/json'},
-            body: jsonEncode({
-              'app_id': config.appId,
-              'release_version': releaseVersion,
-              'platform': target.platform,
-              'arch': target.arch,
-              'patch_number': patchNumber,
-              'type': type,
-            }),
+            body: jsonEncode({...event}..remove('id')),
           )
-          .timeout(timeout)
-          .then<void>((_) {}, onError: (Object _) {}),
-    );
+          .timeout(timeout);
+      final status = response.statusCode;
+      return status < 500 && status != 408 && status != 429;
+    } on Exception {
+      return false;
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _readEvents() async {
+    try {
+      if (!await _eventsFile.exists()) return [];
+      final json = jsonDecode(await _eventsFile.readAsString());
+      return json is List ? json.whereType<Map<String, dynamic>>().toList() : [];
+    } on FormatException {
+      return []; // A damaged file is replaced at the next write.
+    }
+  }
+
+  Future<void> _writeEvents(Iterable<Map<String, dynamic>> events) async {
+    await directory.create(recursive: true);
+    final tmp = File('${_eventsFile.path}.tmp');
+    await tmp.writeAsString(jsonEncode(events.toList()), flush: true);
+    await tmp.rename(_eventsFile.path);
   }
 
   Future<void>? _prepared;

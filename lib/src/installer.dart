@@ -76,6 +76,24 @@ class AndroidPatchInstaller implements PatchInstaller {
   File get _library => File(p.join(_boot.path, 'libapp.so'));
   File get _pending => File(p.join(_boot.path, 'pending'));
   File get _failed => File(p.join(_boot.path, 'failed'));
+  File get _restart => File(p.join(_boot.path, 'restart'));
+
+  /// Tells the loader whether to restart the app once it has been in the background for
+  /// [after], when a patch is waiting (`realbird.yaml`: `restart_in_background`). Null
+  /// turns it off. Read by the Android code each time the app goes to the background.
+  Future<void> setBackgroundRestart(Duration? after) async {
+    if (after == null) return _delete(_restart);
+    final text = '${after.inMilliseconds}';
+    try {
+      if (await _restart.exists() && await _restart.readAsString() == text) return;
+      await _boot.create(recursive: true);
+      final tmp = File('${_restart.path}.tmp');
+      await tmp.writeAsString(text, flush: true);
+      await tmp.rename(_restart.path);
+    } on FileSystemException {
+      // Without it the patch still applies, at the next start.
+    }
+  }
 
   @override
   Future<void> install(File download, String artifactSha256) async {

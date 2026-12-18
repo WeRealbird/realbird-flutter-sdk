@@ -20,6 +20,10 @@ const base = 'https://patches.example.com';
 class FakeServer {
   Map<String, dynamic> checkAnswer = {'patch_available': false, 'rolled_back_patch_numbers': <int>[]};
   int checkStatus = 200;
+
+  /// What the server answers to an event. Only events answered 2xx are recorded as received.
+  int eventsStatus = 202;
+  int eventAttempts = 0;
   List<int> download = const [];
   bool offline = false;
 
@@ -36,8 +40,9 @@ class FakeServer {
         checks.add(jsonDecode(request.body) as Map<String, dynamic>);
         return http.Response(jsonEncode(checkAnswer), checkStatus);
       case '/api/v1/patches/events':
-        events.add(jsonDecode(request.body) as Map<String, dynamic>);
-        return http.Response('{"ok":true}', 202);
+        eventAttempts++;
+        if (eventsStatus ~/ 100 == 2) events.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response('{"ok":true}', eventsStatus);
       case '/download':
         downloads++;
         return http.Response.bytes(download, 200);
@@ -90,15 +95,21 @@ void main() {
     };
   }
 
-  RealbirdUpdater updater({String releaseVersion = release, bool reportEvents = true, PatchInstaller? installer}) =>
-      RealbirdUpdater(
-        config: RealbirdConfig(appId: appId, baseUrl: base, publicKey: publicKey, reportEvents: reportEvents),
-        target: target,
-        releaseVersion: releaseVersion,
-        directory: dir,
-        installer: installer,
-        httpClient: server.client,
-      );
+  // Every updater a test makes, so the test waits for their reports before cleaning up.
+  final updaters = <RealbirdUpdater>[];
+
+  RealbirdUpdater updater({String releaseVersion = release, bool reportEvents = true, PatchInstaller? installer}) {
+    final updater = RealbirdUpdater(
+      config: RealbirdConfig(appId: appId, baseUrl: base, publicKey: publicKey, reportEvents: reportEvents),
+      target: target,
+      releaseVersion: releaseVersion,
+      directory: dir,
+      installer: installer,
+      httpClient: server.client,
+    );
+    updaters.add(updater);
+    return updater;
+  }
 
   setUp(() async {
     keyPair = await Ed25519().newKeyPair();
@@ -111,7 +122,14 @@ void main() {
     server = FakeServer();
   });
 
-  tearDown(() => dir.delete(recursive: true));
+  tearDown(() async {
+    // Reports are written and sent in the background: Windows cannot delete a file in use.
+    for (final u in updaters) {
+      await u.sendPendingEvents();
+    }
+    updaters.clear();
+    await dir.delete(recursive: true);
+  });
 
   test('reads realbird.yaml', () {
     final config = RealbirdConfig.fromYaml('app_id: $appId\nbase_url: $base/\npublic_key: abc\nauto_update: false\n');
@@ -167,7 +185,7 @@ void main() {
     expect(result.status, UpdateStatus.rejected);
     expect(await u.currentPatch(), isNull);
     expect(Directory('${dir.path}/patches').listSync(), isEmpty);
-    await pumpEventQueue();
+    await u.sendPendingEvents();
     expect(server.events.single['type'], 'install_failed');
     expect(server.events.single['patch_number'], 1);
   });
@@ -220,7 +238,7 @@ void main() {
     expect(result.status, UpdateStatus.upToDate);
     expect(await u.currentPatch(), isNull);
     expect(File(path).existsSync(), isFalse);
-    await pumpEventQueue();
+    await u.sendPendingEvents();
     expect(server.events.single['type'], 'rolled_back');
     expect(server.events.single['patch_number'], 2);
   });
@@ -290,15 +308,20 @@ void main() {
 
   test('no event is sent when reporting is off', () async {
     await offer(1, utf8.encode('the diff'), downloadSha256: 'a' * 64);
-    expect((await updater(reportEvents: false).update()).status, UpdateStatus.rejected);
-    await pumpEventQueue();
+    final sdk = updater(reportEvents: false);
+    expect((await sdk.update()).status, UpdateStatus.rejected);
+    await sdk.sendPendingEvents();
     expect(server.events, isEmpty);
+    expect(server.eventAttempts, 0);
+    expect(File('${dir.path}/events.json').existsSync(), isFalse);
   });
 
   test('nothing sent to the server identifies the device or the user', () async {
     await offer(1, utf8.encode('the diff'), downloadSha256: 'a' * 64);
-    await updater().update();
-    await pumpEventQueue();
+    final sdk = updater();
+    await sdk.update();
+    await sdk.sendPendingEvents();
+    expect(server.events, isNotEmpty);
 
     const allowed = {'app_id', 'release_version', 'platform', 'arch', 'channel', 'patch_number', 'type'};
     for (final body in [...server.checks, ...server.events]) {
@@ -344,7 +367,7 @@ void main() {
       expect((await sdk.update()).status, UpdateStatus.rejected);
       expect(library().existsSync(), isFalse);
       expect(await sdk.currentPatch(), isNull);
-      await pumpEventQueue();
+      await sdk.sendPendingEvents();
       expect(server.events.single['type'], 'install_failed');
     });
 
@@ -357,7 +380,9 @@ void main() {
     test('a patch that crashed at startup is reported and never installed again', () async {
       await offer(1, pack('patched code 1'));
       final installer = AndroidPatchInstaller(dir);
-      await updater(installer: installer).update();
+      final first = updater(installer: installer);
+      await first.update();
+      await first.sendPendingEvents();
 
       // What the Android loader does after two starts that never reached Dart.
       library().deleteSync();
@@ -366,8 +391,8 @@ void main() {
       final sdk = updater(installer: installer);
       await sdk.confirmStart();
       expect(await sdk.currentPatch(), isNull);
-      await pumpEventQueue();
-      expect(server.events.single, containsPair('type', 'rolled_back'));
+      await sdk.sendPendingEvents();
+      expect(server.events.map((e) => e['type']), ['installed', 'rolled_back']);
 
       expect((await sdk.update()).status, UpdateStatus.upToDate);
       expect(library().existsSync(), isFalse);
@@ -420,9 +445,96 @@ void main() {
         expect((await sdk.update()).status, UpdateStatus.rejected);
         expect(library().existsSync(), isFalse);
         expect(await sdk.currentPatch(), isNull);
-        await pumpEventQueue();
+        await sdk.sendPendingEvents();
         expect(server.events.single['type'], 'install_failed');
       });
+    });
+
+    test('an installed patch is reported once, with nothing that identifies the device', () async {
+      await offer(1, pack('patched code 1'));
+      final sdk = updater(installer: AndroidPatchInstaller(dir));
+      expect((await sdk.update()).status, UpdateStatus.downloaded);
+      await sdk.sendPendingEvents();
+      expect(server.events.single, {
+        'app_id': appId,
+        'release_version': release,
+        'platform': 'android',
+        'arch': 'arm64',
+        'patch_number': 1,
+        'type': 'installed',
+      });
+
+      // Later checks, and the next start, do not report it again.
+      server.checkAnswer = {'patch_available': false, 'rolled_back_patch_numbers': <int>[]};
+      await sdk.update();
+      final next = updater(installer: AndroidPatchInstaller(dir));
+      await next.update();
+      await next.sendPendingEvents();
+      expect(server.events, hasLength(1));
+    });
+
+    test('an event the server did not get is sent after a later check', () async {
+      await offer(1, pack('patched code 1'));
+      server.eventsStatus = 503;
+      final sdk = updater(installer: AndroidPatchInstaller(dir));
+      await sdk.update();
+      await sdk.sendPendingEvents();
+      expect(server.events, isEmpty);
+
+      // Next start: the server is back.
+      server.eventsStatus = 202;
+      server.checkAnswer = {'patch_available': false, 'rolled_back_patch_numbers': <int>[]};
+      final next = updater(installer: AndroidPatchInstaller(dir));
+      await next.update();
+      await next.sendPendingEvents();
+      expect(server.events.single, containsPair('type', 'installed'));
+
+      await next.sendPendingEvents();
+      expect(server.events, hasLength(1));
+    });
+
+    test('an event refused for good is not sent again', () async {
+      await offer(1, pack('patched code 1'));
+      server.eventsStatus = 422;
+      final sdk = updater(installer: AndroidPatchInstaller(dir));
+      await sdk.update();
+      await sdk.sendPendingEvents();
+      final attempts = server.eventAttempts;
+      expect(attempts, 1);
+
+      server.checkAnswer = {'patch_available': false, 'rolled_back_patch_numbers': <int>[]};
+      await sdk.update();
+      await sdk.sendPendingEvents();
+      expect(server.eventAttempts, attempts);
+    });
+
+    test('a patch downloaded by a start that ended before installing it is not downloaded again', () async {
+      final bytes = pack('patched code 1');
+      await offer(1, bytes);
+      // The state of the previous start: no patch yet. It wrote the whole download, then
+      // the app was closed before the patch was installed.
+      await updater(installer: AndroidPatchInstaller(dir)).currentPatch();
+      File('${dir.path}/patches/1.partial')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(bytes);
+
+      final sdk = updater(installer: AndroidPatchInstaller(dir));
+      expect((await sdk.update()).status, UpdateStatus.downloaded);
+      expect(server.downloads, 0);
+      expect(library().readAsStringSync(), 'patched code 1');
+    });
+
+    test('a partial download left by a previous start is downloaded again', () async {
+      final bytes = pack('patched code 1');
+      await offer(1, bytes);
+      await updater(installer: AndroidPatchInstaller(dir)).currentPatch();
+      File('${dir.path}/patches/1.partial')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(bytes.sublist(0, bytes.length - 3));
+
+      expect((await updater(installer: AndroidPatchInstaller(dir)).update()).status, UpdateStatus.downloaded);
+      expect(server.downloads, 1);
+      expect(library().readAsStringSync(), 'patched code 1');
     });
 
     test('a withdrawn patch stops being loaded', () async {

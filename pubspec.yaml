@@ -2,7 +2,7 @@ name: realbird
 description: >-
   Code push for Flutter: ship Dart fixes and updates to your users' devices, signed and
   verified, without publishing a new app version.
-version: 0.0.1
+version: 0.0.2
 homepage: https://realbird.dev/en/
 repository: https://github.com/WeRealbird/realbird-flutter-sdk
 issue_tracker: https://github.com/WeRealbird/realbird-flutter-sdk/issues
