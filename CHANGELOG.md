@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.3
+
+- Patches now carry assets: a patch can change your app's images, animations and data files,
+  not only its Dart code. Code and assets change together at the next start, and rolling a
+  patch back removes both.
+- One line to add in `main`:
+  `runApp(DefaultAssetBundle(bundle: Realbird.assets, child: const MyApp()));`.
+  `Image.asset` and `DefaultAssetBundle.of(context)` then read the patched files. For direct
+  reads, use `Realbird.assets.loadString(...)` instead of `rootBundle`.
+- Up to 500 files and 100 MB of assets per patch. Fonts, shaders, native code, the app icon
+  and the splash screen still need a new store version, and so does a Material or Cupertino
+  icon your release did not use yet.
+- Assets reach the apps built with this version or later: make a new release with 0.0.3 to
+  start patching them.
+- Fixed: an app that uses Flutter's deferred components crashed at launch once a patch was
+  installed. It now starts normally.
+
 ## 0.0.2
 
 - Your dashboard now counts installs: the SDK reports each patch it installs. Reports are
@@ -30,12 +47,10 @@ First release, available on Android; iOS is in progress. The API may still chang
 - Patches can be a binary difference against the release installed on the device: much
   smaller downloads, same guarantees (the result is checked against the code the developer
   signed before it ever runs).
-- Every value in a difference is bounds-checked; a patch that does not match the installed
-  release is refused and reported.
+- A patch that does not match the installed release is refused and reported.
 - `AndroidPatchInstaller` takes two optional parameters: `arch` and `maxCodeBytes`.
-- Android: the package is a plugin. Its loader (`RealbirdInitProvider`) runs before the
-  Flutter engine and points it at the patched `libapp.so`, so a patch runs at the next start
-  with the stock Flutter.
+- Android: a patch runs at the next start, with the stock Flutter engine. The package
+  registers itself: no native code to write.
 - Android: automatic rollback. After two starts that do not reach Dart, the patch is set aside
   for good and `rolled_back` is reported.
 - Rolled back patches are removed; a patch is dropped when the app is updated or reinstalled.

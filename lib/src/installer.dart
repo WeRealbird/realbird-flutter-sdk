@@ -1,8 +1,10 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import 'assets.dart';
 import 'diff.dart';
 import 'release_code.dart';
 
@@ -46,12 +48,15 @@ const patchKindFull = 0;
 /// The download is a binary difference against the release's code (bsdiff).
 const patchKindDiff = 1;
 
+/// The download is a patch of format 0 or 1 followed by the assets that changed.
+const patchKindAssets = 2;
+
 /// The patch formats this SDK applies, in the form the CLI looks for in the compiled code
 /// of a release to choose what to send it (SPEC § 4.1, "Qui reçoit quel format").
 ///
 /// It is the only list of formats: [supportedPatchFormats] is read from it when the app
-/// runs, so the text stays in the compiled code. A new format changes it ("0,1,2").
-const patchFormatsMarker = 'realbird-patch-formats:0,1';
+/// runs, so the text stays in the compiled code. A new format changes it ("0,1,2,3").
+const patchFormatsMarker = 'realbird-patch-formats:0,1,2';
 
 /// The formats [AndroidPatchInstaller] accepts, read from [patchFormatsMarker].
 final Set<int> supportedPatchFormats = Set.unmodifiable(
@@ -77,6 +82,9 @@ class AndroidPatchInstaller implements PatchInstaller {
   File get _pending => File(p.join(_boot.path, 'pending'));
   File get _failed => File(p.join(_boot.path, 'failed'));
   File get _restart => File(p.join(_boot.path, 'restart'));
+
+  /// The assets of the installed patches, next to their code.
+  PatchAssetStore get assets => PatchAssetStore(_boot);
 
   /// Tells the loader whether to restart the app once it has been in the background for
   /// [after], when a patch is waiting (`realbird.yaml`: `restart_in_background`). Null
@@ -107,23 +115,78 @@ class AndroidPatchInstaller implements PatchInstaller {
 
     await _boot.create(recursive: true);
     final tmp = File('${_library.path}.tmp');
-    final String digest;
     try {
-      digest = header[4] == patchKindFull ? await _unpack(download, tmp) : await _applyDiff(download, header, tmp);
+      if (header[4] == patchKindAssets) {
+        await _installWithAssets(download, artifactSha256, tmp);
+      } else {
+        final digest = await _code(download, header, tmp);
+        if (digest != artifactSha256.toLowerCase()) {
+          throw const PatchInstallException('The unpacked code is not the one the developer signed.');
+        }
+      }
     } catch (_) {
       await _delete(tmp);
       rethrow;
-    }
-
-    if (digest != artifactSha256.toLowerCase()) {
-      await _delete(tmp);
-      throw const PatchInstallException('The unpacked code is not the one the developer signed.');
     }
 
     // Renamed, never written in place: the running app may still execute the old file.
     await tmp.rename(_library.path);
     await _delete(_pending);
     await _delete(_failed);
+  }
+
+  /// Format 0 or 1: the code into [output]. Returns its SHA-256.
+  Future<String> _code(File download, List<int> header, File output) =>
+      header[4] == patchKindFull ? _unpack(download, output) : _applyDiff(download, header, output);
+
+  /// Format 2: the code, then the assets, into a directory of their own, linked to the
+  /// code (SPEC § 4.1 and § 4.5). The developer signed the code followed by the archive.
+  Future<void> _installWithAssets(File download, String artifactSha256, File output) async {
+    final length = await download.length();
+    final sizeBytes = await download.openRead(5, 13).fold<List<int>>([], (all, c) => all..addAll(c));
+    if (sizeBytes.length < 8) throw const PatchInstallException('The patch file is truncated.');
+    final codeSize = ByteData.sublistView(Uint8List.fromList(sizeBytes)).getInt64(0, Endian.little);
+    if (codeSize <= 5 || codeSize > length - 13) {
+      throw const PatchInstallException('The code block of the patch does not fit in the file.');
+    }
+
+    // The code block is a whole patch of format 0 or 1, read from a file of its own.
+    final code = File('${output.path}.code');
+    try {
+      await download.openRead(13, 13 + codeSize).pipe(code.openWrite());
+      final header = await code.openRead(0, DiffHeader.length).fold<List<int>>([], (all, c) => all..addAll(c));
+      if (header.length < 5 ||
+          !_startsWithMagic(header) ||
+          (header[4] != patchKindFull && header[4] != patchKindDiff)) {
+        throw const PatchInstallException('The code block of the patch is not valid.');
+      }
+      await _code(code, header, output);
+    } finally {
+      await _delete(code);
+    }
+
+    final digest = _DigestSink();
+    final hash = sha256.startChunkedConversion(digest);
+    await for (final chunk in output.openRead()) {
+      hash.add(chunk);
+    }
+    final dir = await assets.create();
+    try {
+      final archive = BlockReader(download, 13 + codeSize, length);
+      try {
+        await unpackAssets(archive, dir, hash);
+      } finally {
+        await archive.cancel();
+      }
+      hash.close();
+      if (digest.value.toString() != artifactSha256.toLowerCase()) {
+        throw const PatchInstallException('The unpacked code and assets are not the ones the developer signed.');
+      }
+      await assets.link(output, dir);
+    } catch (_) {
+      await discardAssets(dir);
+      rethrow;
+    }
   }
 
   /// Format 0: the code, inflated. Returns its SHA-256.

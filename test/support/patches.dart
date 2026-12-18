@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -144,3 +145,25 @@ List<int> apk(Map<String, List<int>> entries, {Set<String> deflated = const {}})
 List<int> u16(int value) => [value & 0xff, value >> 8 & 0xff];
 
 List<int> u32(int value) => [value & 0xff, value >> 8 & 0xff, value >> 16 & 0xff, value >> 24 & 0xff];
+
+/// A format 0 patch: the whole code, zlib-compressed.
+List<int> format0(List<int> code) => [...'RBP1'.codeUnits, 0, ...zlib.encode(code)];
+
+/// The asset archive of format 2, uncompressed: entries in the order given.
+List<int> assetArchive(List<(String, List<int>)> entries) => [
+  for (final (path, bytes) in entries) ...[
+    ...u16(utf8.encode(path).length),
+    ...utf8.encode(path),
+    ...int64(bytes.length),
+    ...bytes,
+  ],
+];
+
+/// A format 2 patch (SPEC § 4.1): a format 0 or 1 patch, then the compressed archive.
+List<int> format2(List<int> codePatch, List<int> archive, {int? codeSize}) => [
+  ...'RBP1'.codeUnits,
+  2,
+  ...int64(codeSize ?? codePatch.length),
+  ...codePatch,
+  ...zlib.encode(archive),
+];

@@ -1,7 +1,8 @@
 # Realbird
 
-Code push for Flutter. Ship a Dart fix to the apps already installed on your users' devices,
-in minutes, without publishing a new version to the stores. This package is the part that
+Code push for Flutter. Ship a fix to the apps already installed on your users' devices, in
+minutes, without publishing a new version to the stores: Dart code, images, animations and
+data files. This package is the part that
 lives in your app; the [Realbird CLI](https://github.com/WeRealbird/realbird-cli) sends the
 patches.
 
@@ -12,6 +13,7 @@ Full guide: [realbird.dev/en/docs/quickstart](https://realbird.dev/en/docs/quick
 
 ## What it does
 
+- Patches your Dart code and your assets (images, animations, data files) together.
 - Asks the Realbird server for a patch in the background, at startup and each time the app
   comes back to the foreground (at most once every 10 minutes by default).
 - Refuses any patch that is not signed with your key, for this app, release, platform,
@@ -19,8 +21,7 @@ Full guide: [realbird.dev/en/docs/quickstart](https://realbird.dev/en/docs/quick
 - Downloads only what changed since your release (a few kilobytes for a small fix), checks
   its size and hash, unpacks it into the app's private storage and
   checks that the unpacked code is exactly the one you signed.
-- On Android, runs the patch at the next start. A small loader in the package
-  (`RealbirdInitProvider`) points the Flutter engine at the patched code before it starts.
+- On Android, runs the patch at the next start, with the stock Flutter engine.
 - Falls back on its own: if the app opens twice with a patch without reaching Dart, the patch
   is set aside for good, the app runs the release again and the server is told.
 - Drops a patch you rolled back, and never goes back to an older one on its own.
@@ -32,9 +33,13 @@ Full guide: [realbird.dev/en/docs/quickstart](https://realbird.dev/en/docs/quick
 ## Good to know
 
 - iOS: in progress.
-- The signature and the code hash are checked when the patch is installed, not at every start.
-  The file lives in the app's private storage, which only the app can write.
-- A patch changes Dart code. A new asset, a plugin, or native code need a new release.
+- Patches are kept in the app's private storage, which only the app can write.
+- A patch changes Dart code and assets. A plugin, native code, fonts, shaders, the app icon
+  and the splash screen need a new release, and so does a Material or Cupertino
+  icon your release did not use yet.
+- A patch carries up to 500 files and 100 MB of assets.
+- Apps that use Flutter's deferred components do not receive patches: they stay on their
+  release.
 
 ## Use
 
@@ -71,15 +76,18 @@ Full guide: [realbird.dev/en/docs/quickstart](https://realbird.dev/en/docs/quick
    Future<void> main() async {
      WidgetsFlutterBinding.ensureInitialized();
      await Realbird.initialize();
-     runApp(const MyApp());
+     runApp(DefaultAssetBundle(bundle: Realbird.assets, child: const MyApp()));
    }
    ```
+
+   `DefaultAssetBundle` is what lets patches update your assets: `Image.asset` and
+   `DefaultAssetBundle.of(context)` then read the patched files.
 
 That is all: the check runs in the background and never delays startup. No change to the
 Android project is needed.
 
 Then, with the CLI: `realbird release android`, **install the APK it built before
-changing any code**, change some Dart code, `realbird patch android`. Open the app (it
+changing any code**, change some Dart code or an image, `realbird patch android`. Open the app (it
 downloads the patch), close it completely (swipe it out of the recent apps) and open it
 again: the patch runs. `realbird patch rollback <number>` withdraws it, with two launches too.
 
@@ -91,8 +99,12 @@ again: the patch runs. `realbird patch rollback <number>` withdraws it, with two
   it installs the modified code directly and you are no longer testing the patch.
 - **Settings frozen in the release.** A missing `Realbird.initialize()` in `main()`, or
   `realbird.yaml` missing from the assets, cannot be fixed by a patch. Fix them, raise `version` in `pubspec.yaml`, and release again.
-- **Dart only.** A patch changes Dart code. A new asset, a plugin, or Android or iOS code need
-  a new release.
+- **What a patch cannot change.** A plugin, Android or iOS code, fonts, shaders, the app icon
+  and the splash screen need a new release, and so does a Material or Cupertino
+  icon your release did not use yet.
+- **An image did not change.** Check that `main` wraps your app in
+  `DefaultAssetBundle(bundle: Realbird.assets, …)`, and that the release was built with this
+  version of the package or later.
 
 The `INTERNET` permission needs no action: the package declares it itself.
 
@@ -114,6 +126,24 @@ if (result.status == UpdateStatus.downloaded) {
 | `downloaded` | A patch was downloaded, verified and installed; it takes effect at the next start (Android). |
 | `unreachable` | The server could not be reached. Nothing changed; trying again is safe. |
 | `rejected` | A patch was offered but refused: invalid signature, wrong size, wrong hash, or unpacked code that is not the one you signed. |
+
+## Assets in patches
+
+A patch can change the images, animations and data files of your app, along with its Dart
+code. Both change together at the next start, and rolling a patch back removes both.
+
+- Wrap your app once: `runApp(DefaultAssetBundle(bundle: Realbird.assets, child: const MyApp()));`.
+- `Image.asset(...)` and `DefaultAssetBundle.of(context)` need nothing else.
+- For direct reads, use `Realbird.assets` instead of `rootBundle`, which only serves the files
+  of the release:
+
+  ```dart
+  final plans = await Realbird.assets.loadString('assets/data/plans.json');
+  ```
+
+Limits: 500 files and 100 MB of assets per patch. The release must have been built with
+version 0.0.3 or later of this package; for an older release, send the code alone with
+`realbird patch android --skip-assets`.
 
 ## Configuration
 
@@ -151,15 +181,6 @@ does nothing (`Realbird.instance.isSupported` is false). Requires Flutter 3.50 o
 The package is a Flutter plugin that registers itself: you write no native code.
 
 Patches and state live in the app's private storage (Application Support), under `realbird/`.
-
-## Develop
-
-```
-flutter test
-```
-
-`test/server_e2e_test.dart` runs against a real server and is skipped unless
-`REALBIRD_E2E_URL` is set; the variables it needs are listed at the top of the file.
 
 ## License
 

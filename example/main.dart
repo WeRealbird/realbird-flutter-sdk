@@ -14,9 +14,14 @@ Future<void> main() async {
   final patch = await realbird.currentPatchNumber();
 
   runApp(
-    Directionality(
-      textDirection: TextDirection.ltr,
-      child: Center(child: Text(patch == null ? 'Running the release' : 'Running patch $patch')),
+    // Lets patches update the app's images, animations and data files: Image.asset and
+    // DefaultAssetBundle.of(context) read the files a patch brought.
+    DefaultAssetBundle(
+      bundle: Realbird.assets,
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(child: Text(patch == null ? 'Running the release' : 'Running patch $patch')),
+      ),
     ),
   );
 }

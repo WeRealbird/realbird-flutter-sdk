@@ -91,9 +91,9 @@ Future<String> applyDiff({
   required CodeRegion base,
   required File output,
 }) async {
-  final control = _BlockReader(patch, header.controlStart, header.diffStart);
-  final diff = _BlockReader(patch, header.diffStart, header.extraStart);
-  final extra = _BlockReader(patch, header.extraStart, header.end);
+  final control = BlockReader(patch, header.controlStart, header.diffStart);
+  final diff = BlockReader(patch, header.diffStart, header.extraStart);
+  final extra = BlockReader(patch, header.extraStart, header.end);
   final baseFile = await base.file.open();
   final sink = await output.open(mode: FileMode.write);
   final digest = _DigestSink();
@@ -182,8 +182,8 @@ Future<void> _readBase(RandomAccessFile file, CodeRegion base, int position, Uin
 }
 
 /// One zlib block of the patch, inflated as it is read.
-class _BlockReader {
-  _BlockReader(File file, int start, int end)
+class BlockReader {
+  BlockReader(File file, int start, int end)
     : _empty = start == end,
       _chunks = StreamIterator(file.openRead(start, end).transform(zlib.decoder));
 

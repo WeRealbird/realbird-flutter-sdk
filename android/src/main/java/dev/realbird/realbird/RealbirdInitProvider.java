@@ -11,8 +11,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
-import io.flutter.FlutterInjector;
-import io.flutter.embedding.engine.loader.FlutterLoader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -102,12 +100,7 @@ public class RealbirdInitProvider extends ContentProvider {
       return;
     }
 
-    FlutterLoader loader = FlutterInjector.instance().flutterLoader();
-    loader.startInitialization(context);
-    // The loader keeps the first arguments it is given and falls back to the release
-    // library when this one cannot be opened.
-    loader.ensureInitializationComplete(
-        context, new String[] {"--aot-shared-library-name=" + library.getAbsolutePath()});
+    RealbirdFlutterLoader.install(context, library.getAbsolutePath());
 
     // Counted when a screen opens, not here: the process also starts for background work.
     ((Application) context)

@@ -11,11 +11,13 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'src/assets.dart';
 import 'src/config.dart';
 import 'src/foreground.dart';
 import 'src/installer.dart';
 import 'src/updater.dart';
 
+export 'src/assets.dart' show PatchAssetBundle;
 export 'src/config.dart' show RealbirdConfig, RealbirdTarget;
 export 'src/installer.dart' show AndroidPatchInstaller, PatchInstallException, PatchInstaller;
 export 'src/updater.dart' show RealbirdUpdater, StoredPatch, UpdateResult, UpdateStatus;
@@ -26,15 +28,28 @@ export 'src/updater.dart' show RealbirdUpdater, StoredPatch, UpdateResult, Updat
 /// void main() async {
 ///   WidgetsFlutterBinding.ensureInitialized();
 ///   await Realbird.initialize();
-///   runApp(const MyApp());
+///   // Images, animations and data files a patch brings (see [assets]).
+///   runApp(DefaultAssetBundle(bundle: Realbird.assets, child: const MyApp()));
 /// }
 /// ```
 ///
 /// The API and its behaviour are the same on Android and iOS.
 class Realbird {
-  Realbird._(this._updater);
+  Realbird._(this._updater, [this._assets]);
 
   static Realbird? _instance;
+
+  /// The app's assets as of the patch it runs: the files the patch brought, the release's
+  /// for the rest. [rootBundle] when no patch with assets is in place, or before
+  /// [initialize].
+  ///
+  /// Put it above the app, so that `Image.asset` and `DefaultAssetBundle.of(context)`
+  /// read the patched files: `runApp(DefaultAssetBundle(bundle: Realbird.assets, child: app))`.
+  /// Read through it too what the app loads itself (`Realbird.assets.loadString(...)`):
+  /// [rootBundle] only ever serves the release's files.
+  static AssetBundle get assets => _instance?._assets ?? rootBundle;
+
+  final AssetBundle? _assets;
 
   /// The instance created by [initialize].
   static Realbird get instance =>
@@ -91,7 +106,10 @@ class Realbird {
     );
     await updater.confirmStart();
     await installer?.setBackgroundRestart(config.restartInBackground ? config.restartAfter : null);
-    final realbird = Realbird._(updater);
+    // The assets that came with the code the loader started: they stay the same until the
+    // next start, whatever is installed meanwhile.
+    final patched = await installer?.assets.activate();
+    final realbird = Realbird._(updater, patched == null ? null : PatchAssetBundle(patched));
     _instance = realbird;
     if (config.autoUpdate) {
       ForegroundChecks(interval: config.checkInterval, check: () => realbird.update()).start();
